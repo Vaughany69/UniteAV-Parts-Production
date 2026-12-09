@@ -30,6 +30,12 @@ export function fmtCost(n: number | null | undefined, currency = "AUD"): string 
   return symbolFor(currency) + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
 
+/** A quantity that may be fractional. Whole numbers stay whole; BOM fractions keep up to 4 places. */
+export function fmtQty(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+}
+
 export function fmtDate(d: Date | string | null | undefined): string {
   if (!d) return "—";
   const date = typeof d === "string" ? new Date(d) : d;

@@ -18,6 +18,7 @@ const NAV: NavItem[] = [
   { href: "/parts", label: "Parts & Inventory", icon: "◲" },
   { href: "/count", label: "Stocktake", icon: "▣", minRole: "OPERATOR" },
   { href: "/production", label: "Production Log", icon: "▶" },
+  { href: "/forecast", label: "Forecast", icon: "◷" },
   { href: "/to-order", label: "To-Order", icon: "⤓" },
   { href: "/purchase-orders", label: "Purchase Orders", icon: "▤", minRole: "MANAGER" },
   { href: "/suppliers", label: "Suppliers", icon: "☰", minRole: "MANAGER" },
