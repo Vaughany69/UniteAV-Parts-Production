@@ -3,6 +3,7 @@ import { getToOrderBySupplier, getSettings, type PartRow } from "@/lib/metrics";
 import { sendEmail, getAlertRecipients } from "@/lib/email";
 import { fmtMoney, fmtNum } from "@/lib/format";
 import { rateToHome } from "@/lib/fx";
+import { syncItemCostsFromLatestPo } from "@/lib/po-item-cost-sync";
 
 const APP_URL = process.env.APP_URL || "https://unite-av-parts-production.vercel.app";
 
@@ -114,6 +115,12 @@ export async function runAutoOrder(): Promise<AutoOrderResult> {
       },
     });
     summaries.push({ id: po.id, poNumber, supplier: g.supplierName, total: g.total, autoOrdered: underLimit });
+    // Same cost rule as an order raised by hand. The sweep has no signed-in user.
+    const sync = await syncItemCostsFromLatestPo(
+      g.parts.map((p) => p.id),
+      null,
+    );
+    if (!sync.ok) throw new Error(sync.error);
 
     if (underLimit) {
       autoOrdered++;
