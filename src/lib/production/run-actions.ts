@@ -8,6 +8,7 @@ import { getSettings } from "@/lib/metrics";
 import { loadBomTree } from "@/lib/bom/rollup";
 import { planRun } from "@/lib/production/netting";
 import { nextPoNumber, orderCurrencyFor, toOrderCurrency } from "@/lib/po-create";
+import { syncItemCostsFromLatestPo } from "@/lib/po-item-cost-sync";
 
 export type RunResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -433,6 +434,15 @@ export async function orderRunShortfall(formData: FormData): Promise<void> {
     firstPoId ??= po.id;
   }
 
+  const sync = await syncItemCostsFromLatestPo(
+    plan.shortParts.map((p) => p.itemId),
+    user.id,
+  );
   revalidateRun(runId);
+  if (!sync.ok) {
+    const target = firstPoId ? `/purchase-orders/${firstPoId}` : `/production/${runId}`;
+    redirect(`${target}?problem=${encodeURIComponent(sync.error)}`);
+  }
+  if (sync.note && firstPoId) redirect(`/purchase-orders/${firstPoId}?note=${encodeURIComponent(sync.note)}`);
   redirect(firstPoId ? `/purchase-orders/${firstPoId}` : `/production/${runId}`);
 }

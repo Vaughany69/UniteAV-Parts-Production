@@ -6,10 +6,10 @@ import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/rbac";
 import { roleAtLeast } from "@/lib/constants";
 import { applyTxn } from "@/lib/inventory";
-import { setItemCost } from "@/lib/pricing";
-import { costChangeRecordsHistory, historySupplierForPo, SUPPLIER_GONE } from "@/lib/price-supplier";
 import { getToOrderBySupplier, getSettings } from "@/lib/metrics";
 import { nextPoNumber, orderCurrencyFor, toOrderCurrency, toHomeCurrency } from "@/lib/po-create";
+import { conversionIsReliable, type CostLine } from "@/lib/po-item-cost";
+import { previewItemCostSync, syncItemCostsFromLatestPo, withItemCostUpdates } from "@/lib/po-item-cost-sync";
 import { findItemByMpn } from "@/lib/mpn";
 import type { ActionResult } from "@/lib/actions";
 import {
@@ -68,60 +68,66 @@ function revalidatePo(id?: string) {
   revalidatePath("/");
 }
 
+interface PoForPrices {
+  id: string;
+  poNumber: string;
+  status: string;
+  orderedAt: Date | null;
+  createdAt: Date;
+  currency: string;
+  fxToHome: number;
+  supplierId: string | null;
+  lines: { id: string; itemId: string; unitCost: number }[];
+}
+
 /**
- * Apply cost_<lineId> inputs to PO lines and flow changed prices back to the parts.
+ * Apply cost_<lineId> inputs to PO lines, then set each part's cost from its
+ * latest purchase order — which may be this line, or an older edit that leaves
+ * a newer order in place.
  *
- * The price typed on a line is in the order's currency — a Digikey line is in US dollars.
- * A part's `unitCost` is in the home currency, because every valuation in the system reads
- * it: inventory value, BOM cost, reorder suggestions. Writing a USD figure straight into
- * that field would quietly mark the whole BOM down by about a third.
+ * The price typed on a line is in the order's currency. The part's cost is in
+ * the home currency. The conversion, and the choice of which order is latest,
+ * live in `po-item-cost.ts`. A line whose typed price did not change is left
+ * alone, so saving the form does not reprice parts that have not been edited.
+ *
+ * `onlyLineId` limits the read to one row. Receiving a single line submits the
+ * whole form, and the other rows' prices are not being edited.
  */
 async function applyLinePrices(
-  lines: { id: string; itemId: string; unitCost: number }[],
+  po: PoForPrices,
   formData: FormData,
-  note: string,
-  fxToHome: number,
   userId: string | null | undefined,
-  supplierId: string | null,
-): Promise<string | null> {
-  const pending: { id: string; itemId: string; lineCost: number; nextCost: number; home: number }[] = [];
-  for (const line of lines) {
+  onlyLineId?: string,
+): Promise<{ error: string | null; note: string | null }> {
+  const source = onlyLineId ? po.lines.filter((line) => line.id === onlyLineId) : po.lines;
+  const pending: { id: string; itemId: string; nextCost: number }[] = [];
+  for (const line of source) {
     const raw = formData.get(`cost_${line.id}`);
     if (raw == null || String(raw).trim() === "") continue;
     const cost = Number(raw);
-    if (!Number.isFinite(cost) || cost < 0) continue;
-    pending.push({
-      id: line.id,
-      itemId: line.itemId,
-      lineCost: line.unitCost,
-      nextCost: cost,
-      home: toHomeCurrency(cost, fxToHome),
-    });
+    if (!Number.isFinite(cost) || cost < 0 || cost === line.unitCost) continue;
+    pending.push({ id: line.id, itemId: line.itemId, nextCost: cost });
   }
-  if (pending.length === 0) return null;
+  if (pending.length === 0) return { error: null, note: null };
 
-  // Check every line before writing any of them, so a missing supplier doesn't
+  // Check every part before writing any line, so a missing supplier doesn't
   // leave half the order repriced and the rest untouched.
-  const items = await prisma.item.findMany({
-    where: { id: { in: [...new Set(pending.map((p) => p.itemId))] } },
-    select: { id: true, unitCost: true },
-  });
-  const current = new Map(items.map((i) => [i.id, i.unitCost]));
-  const writesHistory = pending.some((p) => costChangeRecordsHistory(current.get(p.itemId), p.home));
-  if (writesHistory) {
-    const resolved = historySupplierForPo(supplierId);
-    if (!resolved.ok) return resolved.error;
-    const supplier = await prisma.supplier.findUnique({ where: { id: resolved.supplierId }, select: { id: true } });
-    if (!supplier) return SUPPLIER_GONE;
-  }
+  const preview = await previewItemCostSync(
+    pending.map((line) => line.itemId),
+    (lines) =>
+      lines.map((line) => {
+        const next = pending.find((change) => change.id === line.lineId);
+        return next ? { ...line, unitCost: next.nextCost } : line;
+      }),
+  );
+  if (!preview.ok) return { error: preview.error, note: null };
 
-  for (const line of pending) {
-    if (line.nextCost !== line.lineCost) {
-      await prisma.purchaseOrderLine.update({ where: { id: line.id }, data: { unitCost: line.nextCost } });
+  await withItemCostUpdates(preview.updates, userId, async (tx) => {
+    for (const line of pending) {
+      await tx.purchaseOrderLine.update({ where: { id: line.id }, data: { unitCost: line.nextCost } });
     }
-    await setItemCost(line.itemId, line.home, note, userId, supplierId);
-  }
-  return null;
+  });
+  return { error: null, note: preview.note };
 }
 
 /** Create a draft PO from the current To-Order suggestions for one supplier group. */
@@ -151,7 +157,15 @@ export async function createPoFromReorder(formData: FormData): Promise<void> {
       },
     },
   });
+  // A new draft is an order placed. The part cost follows the latest line, which
+  // is usually this one; a price seeded from the part's own cost does not change it.
+  const sync = await syncItemCostsFromLatestPo(
+    group.parts.map((p) => p.id),
+    user.id,
+  );
   revalidatePo();
+  if (!sync.ok) refuse(po.id, sync.error);
+  if (sync.note) notify(po.id, sync.note);
   redirect(`/purchase-orders/${po.id}`);
 }
 
@@ -175,32 +189,79 @@ export async function createBlankPo(formData: FormData): Promise<void> {
   redirect(`/purchase-orders/${po.id}`);
 }
 
+/**
+ * Line price in `currency` after a supplier change.
+ *
+ * Same currency keeps the figure. A different currency takes the price back to
+ * the home currency at the rate already on the order, then out again at the new
+ * rate — otherwise AUD figures silently become USD ones.
+ */
+function lineCostInCurrency(
+  unitCost: number,
+  oldFx: number,
+  newFx: number,
+  currencyChanged: boolean,
+): number {
+  if (!currencyChanged) return unitCost;
+  return toOrderCurrency(toHomeCurrency(unitCost, oldFx), newFx);
+}
+
 /** Assign the supplier. Draft only — the supplier is part of what gets sent. */
 export async function setPoSupplier(formData: FormData): Promise<void> {
-  await requireRole("MANAGER");
+  const user = await requireRole("MANAGER");
   const id = String(formData.get("poId") ?? "");
   const po = await poForAction(id, EDITABLE, "Changing the supplier");
   const supplierId = String(formData.get("supplierId") ?? "").trim() || null;
   const settings = await getSettings();
   const { currency, fxToHome } = await orderCurrencyFor(supplierId, settings.currency);
+  const currencyChanged = currency !== po.currency;
+  // Re-saving the same currency fetches a fresh rate and stores it. That must
+  // not revalue the part: the price paid was fixed when the line was written.
+  // The exception is a foreign order whose stored rate was the missing-rate
+  // fallback (exactly 1) and now has a real rate — conversion was impossible
+  // before and is possible now.
+  const wasReliable = conversionIsReliable(po.currency, po.fxToHome, settings.currency);
+  const nowReliable = conversionIsReliable(currency, fxToHome, settings.currency);
+  const shouldSync = currencyChanged || (!wasReliable && nowReliable);
 
-  // Moving a draft from an Australian supplier to an American one changes what currency
-  // the order is placed in, so the prices already on it have to move with it — otherwise
-  // AUD figures silently become USD ones and the order is out by about a third.
-  if (currency !== po.currency) {
-    for (const line of po.lines) {
-      const home = toHomeCurrency(line.unitCost, po.fxToHome);
-      await prisma.purchaseOrderLine.update({
-        where: { id: line.id },
-        data: { unitCost: toOrderCurrency(home, fxToHome) },
-      });
+  const nextCosts = new Map(
+    po.lines.map((line) => [line.id, lineCostInCurrency(line.unitCost, po.fxToHome, fxToHome, currencyChanged)]),
+  );
+  const preview = shouldSync
+    ? await previewItemCostSync(
+        po.lines.map((line) => line.itemId),
+        (lines) =>
+          lines.map((line) => {
+            if (line.poId !== po.id) return line;
+            return {
+              ...line,
+              unitCost: nextCosts.get(line.lineId) ?? line.unitCost,
+              currency,
+              fxToHome,
+              supplierId,
+            };
+          }),
+      )
+    : { ok: true as const, updates: [], note: null };
+  if (!preview.ok) refuse(po.id, preview.error);
+
+  await withItemCostUpdates(preview.updates, user.id, async (tx) => {
+    if (currencyChanged) {
+      for (const line of po.lines) {
+        const next = nextCosts.get(line.id);
+        if (next != null && next !== line.unitCost) {
+          await tx.purchaseOrderLine.update({ where: { id: line.id }, data: { unitCost: next } });
+        }
+      }
     }
-  }
-
-  await prisma.purchaseOrder.update({ where: { id }, data: { supplierId, currency, fxToHome } });
+    await tx.purchaseOrder.update({ where: { id }, data: { supplierId, currency, fxToHome } });
+  });
   revalidatePo(id);
-  if (currency !== po.currency)
-    notify(id, `${po.poNumber} is now a ${currency} order — line prices were converted from ${po.currency}.`);
+  const bits = [
+    currencyChanged ? `${po.poNumber} is now a ${currency} order — line prices were converted from ${po.currency}.` : null,
+    preview.note,
+  ].filter((bit): bit is string => !!bit);
+  if (bits.length > 0) notify(id, bits.join(" "));
 }
 
 /**
@@ -238,9 +299,10 @@ export async function updatePoLines(formData: FormData): Promise<void> {
     if (!Number.isFinite(qty) || qty < 0 || qty === line.qtyOrdered) continue;
     await prisma.purchaseOrderLine.update({ where: { id: line.id }, data: { qtyOrdered: qty } });
   }
-  const priceError = await applyLinePrices(po.lines, formData, po.poNumber, po.fxToHome, user.id, po.supplierId);
-  if (priceError) refuse(poId, priceError);
+  const price = await applyLinePrices(po, formData, user.id);
+  if (price.error) refuse(poId, price.error);
   revalidatePo(poId);
+  if (price.note) notify(poId, price.note);
 }
 
 /** Save prices on a sent (ordered/partial) PO without receiving anything. */
@@ -248,9 +310,10 @@ export async function savePoLinePrices(formData: FormData): Promise<void> {
   const user = await requireRole("MANAGER");
   const poId = String(formData.get("poId") ?? "");
   const po = await poForAction(poId, SENT, "Saving prices on a sent order");
-  const priceError = await applyLinePrices(po.lines, formData, po.poNumber, po.fxToHome, user.id, po.supplierId);
-  if (priceError) refuse(poId, priceError);
+  const price = await applyLinePrices(po, formData, user.id);
+  if (price.error) refuse(poId, price.error);
   revalidatePo(poId);
+  if (price.note) notify(poId, price.note);
 }
 
 /**
@@ -266,7 +329,7 @@ export async function savePoLinePrices(formData: FormData): Promise<void> {
  * to get a value into a server function. Binding is, and it survives without JavaScript.
  */
 export async function removePoLine(lineId: string, formData: FormData): Promise<void> {
-  await requireRole("MANAGER");
+  const user = await requireRole("MANAGER");
   const poId = String(formData.get("poId") ?? "");
   const po = await poForAction(poId, EDITABLE, "Removing a line");
 
@@ -275,8 +338,15 @@ export async function removePoLine(lineId: string, formData: FormData): Promise<
   if (line.qtyReceived > 0)
     refuse(po.id, `${line.qtyReceived} of that line has already been received, so it can't be removed.`);
 
-  await prisma.purchaseOrderLine.delete({ where: { id: lineId } });
+  // The part cost follows whatever order is still the latest after this line is gone.
+  // If nothing remains, the cost stays — it is not cleared.
+  const preview = await previewItemCostSync([line.itemId], (lines) => lines.filter((l) => l.lineId !== lineId));
+  if (!preview.ok) refuse(po.id, preview.error);
+  await withItemCostUpdates(preview.updates, user.id, async (tx) => {
+    await tx.purchaseOrderLine.delete({ where: { id: lineId } });
+  });
   revalidatePo(poId);
+  if (preview.note) notify(po.id, preview.note);
 }
 
 export async function addPoLine(formData: FormData): Promise<void> {
@@ -295,37 +365,55 @@ export async function addPoLine(formData: FormData): Promise<void> {
   // and the line never appeared, which reads exactly like a broken button.
   if (!item)
     refuse(poId, `No part has the item number or manufacturer part number "${partNumber}". Check it on the Parts page.`);
-  const home = cost == null ? null : toHomeCurrency(cost, po.fxToHome);
-  if (costChangeRecordsHistory(item.unitCost, home)) {
-    const resolved = historySupplierForPo(po.supplierId);
-    if (!resolved.ok) refuse(poId, resolved.error);
-    const supplier = await prisma.supplier.findUnique({ where: { id: resolved.supplierId }, select: { id: true } });
-    if (!supplier) refuse(poId, SUPPLIER_GONE);
-  }
-  {
-    const existing = await prisma.purchaseOrderLine.findFirst({
-      where: { purchaseOrderId: poId, itemId: item.id },
+  const existing = await prisma.purchaseOrderLine.findFirst({
+    where: { purchaseOrderId: poId, itemId: item.id },
+  });
+  // A blank price on a line that is already there only adds quantity. The price
+  // paid did not change, so the part cost is not recomputed.
+  if (existing && (cost == null || cost === existing.unitCost)) {
+    await prisma.purchaseOrderLine.update({
+      where: { id: existing.id },
+      data: { qtyOrdered: { increment: qty } },
     });
+    revalidatePo(poId);
+    return;
+  }
+
+  // Typed prices are already in the order's currency. A blank price on a new line
+  // is seeded from the part's home-currency cost.
+  const nextCost = cost ?? toOrderCurrency(item.unitCost ?? 0, po.fxToHome);
+  const pending: CostLine = {
+    itemId: item.id,
+    lineId: existing?.id ?? "pending",
+    unitCost: nextCost,
+    poId: po.id,
+    poNumber: po.poNumber,
+    status: po.status,
+    orderedAt: po.orderedAt,
+    createdAt: po.createdAt,
+    currency: po.currency,
+    fxToHome: po.fxToHome,
+    supplierId: po.supplierId,
+  };
+  const preview = await previewItemCostSync([item.id], (lines) => {
+    if (existing) return lines.map((line) => (line.lineId === existing.id ? { ...line, unitCost: nextCost } : line));
+    return [...lines, pending];
+  });
+  if (!preview.ok) refuse(poId, preview.error);
+  await withItemCostUpdates(preview.updates, user.id, async (tx) => {
     if (existing) {
-      await prisma.purchaseOrderLine.update({
+      await tx.purchaseOrderLine.update({
         where: { id: existing.id },
-        data: { qtyOrdered: { increment: qty }, ...(cost != null ? { unitCost: cost } : {}) },
+        data: { qtyOrdered: { increment: qty }, unitCost: nextCost },
       });
     } else {
-      await prisma.purchaseOrderLine.create({
-        data: {
-          purchaseOrderId: poId,
-          itemId: item.id,
-          qtyOrdered: qty,
-          // Typed prices are already in the order's currency; the part's stored cost is
-          // in the home one and has to be converted before it seeds a foreign order.
-          unitCost: cost ?? toOrderCurrency(item.unitCost ?? 0, po.fxToHome),
-        },
+      await tx.purchaseOrderLine.create({
+        data: { purchaseOrderId: poId, itemId: item.id, qtyOrdered: qty, unitCost: nextCost },
       });
     }
-    if (cost != null) await setItemCost(item.id, toHomeCurrency(cost, po.fxToHome), po.poNumber, user.id, po.supplierId);
-  }
+  });
   revalidatePo(poId);
+  if (preview.note) notify(poId, preview.note);
 }
 
 /**
@@ -341,10 +429,10 @@ export async function addPoLine(formData: FormData): Promise<void> {
  */
 export async function deletePo(poId: string): Promise<PoDeleteResult> {
   try {
-    await requireRole("MANAGER");
+    const user = await requireRole("MANAGER");
     const po = await prisma.purchaseOrder.findUnique({
       where: { id: poId },
-      select: { poNumber: true, status: true, lines: { select: { qtyReceived: true } } },
+      select: { poNumber: true, status: true, lines: { select: { itemId: true, qtyReceived: true } } },
     });
     if (!po) return { ok: false, error: "Purchase order not found." };
     const refusal = statusRefusal(po.poNumber, po.status, DELETABLE, "Deleting");
@@ -365,9 +453,18 @@ export async function deletePo(poId: string): Promise<PoDeleteResult> {
         error: `${po.poNumber} took delivery of ${received.length} line(s) before it was closed, so it is the record of where that stock came from and can't be deleted.`,
       };
 
-    await prisma.purchaseOrder.delete({ where: { id: poId } });
+    const preview = await previewItemCostSync(
+      po.lines.map((line) => line.itemId),
+      (lines) => lines.filter((line) => line.poId !== poId),
+    );
+    if (!preview.ok) return { ok: false, error: preview.error };
+
+    await withItemCostUpdates(preview.updates, user.id, async (tx) => {
+      await tx.purchaseOrder.delete({ where: { id: poId } });
+    });
     revalidatePo();
-    return { ok: true, message: `${po.poNumber} deleted.` };
+    const message = preview.note ? `${po.poNumber} deleted. ${preview.note}` : `${po.poNumber} deleted.`;
+    return { ok: true, message };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not delete the purchase order." };
   }
@@ -375,13 +472,24 @@ export async function deletePo(poId: string): Promise<PoDeleteResult> {
 
 /** Send the order. Draft only, and not an empty one. */
 export async function markPoOrdered(formData: FormData): Promise<void> {
-  await requireRole("MANAGER");
+  const user = await requireRole("MANAGER");
   const id = String(formData.get("poId") ?? "");
   const po = await poForAction(id, EDITABLE, "Marking as ordered");
   if (po.lines.length === 0) refuse(po.id, `${po.poNumber} has no lines to order.`);
 
-  await prisma.purchaseOrder.update({ where: { id }, data: { status: "ORDERED", orderedAt: new Date() } });
+  // Sending moves the order date from the day the draft was raised to today, which
+  // can make this order the latest one for its parts.
+  const orderedAt = new Date();
+  const preview = await previewItemCostSync(
+    po.lines.map((line) => line.itemId),
+    (lines) => lines.map((line) => (line.poId === po.id ? { ...line, orderedAt } : line)),
+  );
+  if (!preview.ok) refuse(po.id, preview.error);
+  await withItemCostUpdates(preview.updates, user.id, async (tx) => {
+    await tx.purchaseOrder.update({ where: { id }, data: { status: "ORDERED", orderedAt } });
+  });
   revalidatePo(id);
+  if (preview.note) notify(po.id, preview.note);
 }
 
 /**
@@ -394,7 +502,7 @@ export async function markPoOrdered(formData: FormData): Promise<void> {
  * leave that movement explaining itself.
  */
 export async function returnPoToDraft(formData: FormData): Promise<void> {
-  await requireRole("MANAGER");
+  const user = await requireRole("MANAGER");
   const id = String(formData.get("poId") ?? "");
   const po = await poForAction(id, SENT, "Reopening");
 
@@ -405,8 +513,17 @@ export async function returnPoToDraft(formData: FormData): Promise<void> {
       `${received.length} line(s) on ${po.poNumber} have already been received, so it can't go back to draft. Receive the rest, or cancel it.`,
     );
 
-  await prisma.purchaseOrder.update({ where: { id }, data: { status: "DRAFT", orderedAt: null } });
+  // Clearing the sent date puts the order date back to the day the draft was raised.
+  const preview = await previewItemCostSync(
+    po.lines.map((line) => line.itemId),
+    (lines) => lines.map((line) => (line.poId === po.id ? { ...line, orderedAt: null } : line)),
+  );
+  if (!preview.ok) refuse(po.id, preview.error);
+  await withItemCostUpdates(preview.updates, user.id, async (tx) => {
+    await tx.purchaseOrder.update({ where: { id }, data: { status: "DRAFT", orderedAt: null } });
+  });
   revalidatePo(id);
+  if (preview.note) notify(po.id, preview.note);
 }
 
 /**
@@ -486,9 +603,11 @@ export async function receivePo(formData: FormData): Promise<void> {
   const po = await poForAction(poId, SENT, "Receiving");
 
   // Managers may have edited prices in the same submit — apply those too, before any stock moves.
+  let priceNote: string | null = null;
   if (roleAtLeast(user.role, "MANAGER")) {
-    const priceError = await applyLinePrices(po.lines, formData, po.poNumber, po.fxToHome, user.id, po.supplierId);
-    if (priceError) refuse(po.id, priceError);
+    const price = await applyLinePrices(po, formData, user.id);
+    if (price.error) refuse(po.id, price.error);
+    priceNote = price.note;
   }
 
   const receipts = po.lines
@@ -502,7 +621,8 @@ export async function receivePo(formData: FormData): Promise<void> {
   // Over-shipments happen and the goods are real, so they are booked in rather than
   // capped — but silently banking more than was ordered is how a count goes wrong later.
   const over = overReceipts(po.lines, receipts);
-  if (over.length > 0) notify(po.id, overMessage(po.poNumber, over));
+  const note = [priceNote, over.length > 0 ? overMessage(po.poNumber, over) : null].filter((bit): bit is string => !!bit);
+  if (note.length > 0) notify(po.id, note.join(" "));
 }
 
 /** Receive a single line on its own — the common "one part turned up" case. */
@@ -513,9 +633,11 @@ export async function receivePoLine(lineId: string, formData: FormData): Promise
 
   const line = po.lines.find((l) => l.id === lineId);
   if (!line) refuse(po.id, "That line is not on this order.");
+  let priceNote: string | null = null;
   if (roleAtLeast(user.role, "MANAGER")) {
-    const priceError = await applyLinePrices([line], formData, po.poNumber, po.fxToHome, user.id, po.supplierId);
-    if (priceError) refuse(po.id, priceError);
+    const price = await applyLinePrices(po, formData, user.id, lineId);
+    if (price.error) refuse(po.id, price.error);
+    priceNote = price.note;
   }
 
   // Blank box on the line being received = receive the rest of it.
@@ -526,7 +648,8 @@ export async function receivePoLine(lineId: string, formData: FormData): Promise
   revalidatePo(poId);
 
   const over = overReceipts(po.lines, [{ lineId, qty }]);
-  if (over.length > 0) notify(po.id, overMessage(po.poNumber, over));
+  const note = [priceNote, over.length > 0 ? overMessage(po.poNumber, over) : null].filter((bit): bit is string => !!bit);
+  if (note.length > 0) notify(po.id, note.join(" "));
 }
 
 /** Receive every outstanding quantity at once — the whole order turned up together. */
@@ -535,9 +658,11 @@ export async function receivePoRemaining(formData: FormData): Promise<void> {
   const poId = String(formData.get("poId") ?? "");
   const po = await poForAction(poId, SENT, "Receiving");
 
+  let priceNote: string | null = null;
   if (roleAtLeast(user.role, "MANAGER")) {
-    const priceError = await applyLinePrices(po.lines, formData, po.poNumber, po.fxToHome, user.id, po.supplierId);
-    if (priceError) refuse(po.id, priceError);
+    const price = await applyLinePrices(po, formData, user.id);
+    if (price.error) refuse(po.id, price.error);
+    priceNote = price.note;
   }
 
   const receipts = po.lines
@@ -547,4 +672,5 @@ export async function receivePoRemaining(formData: FormData): Promise<void> {
 
   await bookReceipts(po, receipts, user.id);
   revalidatePo(poId);
+  if (priceNote) notify(po.id, priceNote);
 }
