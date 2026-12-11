@@ -41,8 +41,8 @@ export interface ScheduleForecast {
   number: string;
   note: string | null;
   createdBy: string | null;
-  sources: { name: string; qty: number }[];
-  parts: ForecastPartTotal[];
+  /** Products and boards to build. Part lines are not loaded for this view. */
+  sources: { productId: string; partNumber: string; name: string; qty: number }[];
 }
 
 export interface ScheduleMonth {
@@ -127,11 +127,12 @@ const orderSelect = {
   note: true,
   user: { select: { name: true, email: true } },
   sources: {
-    select: { qty: true, product: { select: { name: true } } },
+    select: {
+      qty: true,
+      productItemId: true,
+      product: { select: { partNumber: true, name: true } },
+    },
     orderBy: { product: { name: "asc" as const } },
-  },
-  lines: {
-    select: { itemId: true, qty: true, item: { select: { partNumber: true, name: true } } },
   },
 } as const;
 
@@ -152,8 +153,12 @@ export function loadSchedule(now = new Date()): Promise<ForecastLoad<ScheduleDat
         number: order.number,
         note: order.note,
         createdBy: person(order.user),
-        sources: order.sources.map((source) => ({ name: source.product.name, qty: source.qty })),
-        parts: totalsOf(order.lines.map((line) => lineView({ ...line, id: line.itemId }))),
+        sources: order.sources.map((source) => ({
+          productId: source.productItemId,
+          partNumber: source.product.partNumber,
+          name: source.product.name,
+          qty: source.qty,
+        })),
       };
       const key = monthKey(order);
       const bucket = buckets.get(key);

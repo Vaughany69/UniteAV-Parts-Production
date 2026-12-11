@@ -18,7 +18,7 @@ import {
   monthKey,
   parseMonthKey,
 } from "../src/lib/forecast/horizon";
-import { demandByMonth, projectStock } from "../src/lib/forecast/project";
+import { demandByMonth, monthShortfalls, projectStock } from "../src/lib/forecast/project";
 import { isMissingForecastSchema } from "../src/lib/forecast/schema-error";
 
 function assert(cond: boolean, msg: string) {
@@ -121,6 +121,19 @@ function pure() {
   assert(beta?.firstShortMonth === null, "zero is covered");
   assert(gamma === undefined, "a part with no positive demand is omitted");
   assert(rows[0]?.itemId === "a", "a short part sorts ahead of a covered one");
+  assert(rows.some((row) => row.itemId === "b"), "a covered part stays on the full projection");
+
+  const shorts = monthShortfalls(
+    rows.map((row) => ({
+      ...row,
+      balance: row.months.map((month) => month.balance),
+      demand: row.months.map((month) => month.demand),
+    })),
+  );
+  assert(shorts[0].length === 0, "December is not short when on hand plus incoming still covers demand");
+  assert(shorts[1].length === 1 && shorts[1][0]?.partNumber === "A" && shorts[1][0]?.shortfall === 1, "January shortfall is demand so far minus on hand minus incoming");
+  assert(shorts[2].length === 0, "a later month with no new demand does not list the part again");
+  assert(shorts.every((month) => month.every((part) => part.partNumber !== "B")), "a covered part is left off the short list");
 
   const dust = projectStock(
     [{ itemId: "d", partNumber: "D", name: "Delta", onHand: 1, incoming: 0 }],
