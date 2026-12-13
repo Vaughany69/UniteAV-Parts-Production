@@ -69,6 +69,49 @@ export function projectStock(
   return rows;
 }
 
+export interface MonthShortfall {
+  itemId: string;
+  partNumber: string;
+  name: string;
+  /**
+   * Cumulative forecast demand through this month, minus on hand, minus incoming
+   * open purchase orders. The same figure as a negative projected balance.
+   */
+  shortfall: number;
+}
+
+/**
+ * Parts a month's own forecast demand leaves below zero, grouped by month.
+ *
+ * Shortfall is the projected balance after that month, as a positive quantity:
+ * cumulative demand through the month, minus on hand, minus incoming. A later
+ * month with no further demand does not list the part again. A covered part is
+ * absent. This does not drop covered parts from `projectStock`.
+ */
+export function monthShortfalls(
+  rows: { itemId: string; partNumber: string; name: string; balance: number[]; demand: number[] }[],
+): MonthShortfall[][] {
+  const monthCount = rows.reduce((count, row) => Math.max(count, row.balance.length, row.demand.length), 0);
+  const groups: MonthShortfall[][] = Array.from({ length: monthCount }, () => []);
+  for (const row of rows) {
+    row.balance.forEach((balance, index) => {
+      const demand = row.demand[index] ?? 0;
+      const shortfall = -balance;
+      if (demand <= EPS || shortfall <= EPS) return;
+      groups[index].push({
+        itemId: row.itemId,
+        partNumber: row.partNumber,
+        name: row.name,
+        shortfall,
+      });
+    });
+  }
+  for (const group of groups) {
+    group.sort((a, b) => b.shortfall - a.shortfall || a.partNumber.localeCompare(b.partNumber) || a.name.localeCompare(b.name));
+  }
+  return groups;
+}
+
 /** Sum line quantities into a per-item array aligned with `monthKeys`. Months not listed are ignored. */
 export function demandByMonth(
   monthKeys: string[],
