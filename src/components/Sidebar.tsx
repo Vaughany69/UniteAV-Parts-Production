@@ -19,12 +19,26 @@ const NAV: NavItem[] = [
   { href: "/count", label: "Stocktake", icon: "▣", minRole: "OPERATOR" },
   { href: "/production", label: "Production Log", icon: "▶" },
   { href: "/forecast", label: "Forecast", icon: "◷" },
+  { href: "/forecast/products", label: "Finished goods", icon: "▦" },
+  { href: "/forecast/components", label: "Components", icon: "◲" },
   { href: "/to-order", label: "To-Order", icon: "⤓" },
   { href: "/purchase-orders", label: "Purchase Orders", icon: "▤", minRole: "MANAGER" },
   { href: "/suppliers", label: "Suppliers", icon: "☰", minRole: "MANAGER" },
   { href: "/import", label: "Import BOM", icon: "⇪", minRole: "MANAGER" },
   { href: "/settings", label: "Settings & Users", icon: "⚙", minRole: "ADMIN" },
 ];
+
+/** The longest matching nav href wins, so Forecast is not also active on Finished goods. */
+function navActive(href: string, pathname: string): boolean {
+  if (href === "/") return pathname === "/";
+  if (pathname !== href && !pathname.startsWith(`${href}/`)) return false;
+  return !NAV.some(
+    (other) =>
+      other.href !== href &&
+      other.href.length > href.length &&
+      (pathname === other.href || pathname.startsWith(`${other.href}/`)),
+  );
+}
 
 export function Sidebar({
   user,
@@ -47,7 +61,7 @@ export function Sidebar({
 
       <nav className="flex-1 space-y-0.5 px-2 py-2">
         {NAV.filter((n) => !n.minRole || roleAtLeast(user.role, n.minRole)).map((n) => {
-          const active = n.href === "/" ? pathname === "/" : pathname.startsWith(n.href);
+          const active = navActive(n.href, pathname);
           return (
             <Link
               key={n.href}

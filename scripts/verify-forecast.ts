@@ -11,6 +11,14 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { explodeProductQty, type LeafLookup } from "../src/lib/forecast/explode";
 import {
+  finishedGoodsPlan,
+  groupPlannedRuns,
+  labelsByItem,
+  placePlannedRun,
+  quantitiesInHorizon,
+  type BomChild,
+} from "../src/lib/forecast/from-runs";
+import {
   addMonths,
   currentMonth,
   horizonMonths,
@@ -18,7 +26,7 @@ import {
   monthKey,
   parseMonthKey,
 } from "../src/lib/forecast/horizon";
-import { demandByMonth, projectStock } from "../src/lib/forecast/project";
+import { demandByMonth, projectStock, shortfallQty } from "../src/lib/forecast/project";
 import { isMissingForecastSchema } from "../src/lib/forecast/schema-error";
 
 function assert(cond: boolean, msg: string) {
@@ -129,6 +137,180 @@ function pure() {
   );
   assert(dust[0]?.months[1].balance === 0, "0.5 + 0.5 leaves zero");
   assert(dust[0]?.firstShortMonth === null, "binary-clean halves do not look short");
+
+  console.log("Planned runs:");
+  const bom = new Map<string, BomChild[]>([
+    ["video", [{ childItemId: "board", qtyPer: 1 }, { childItemId: "screw", qtyPer: 4 }]],
+    ["board", [{ childItemId: "res", qtyPer: 2 }]],
+    ["u88", [{ childItemId: "amp", qtyPer: 1 }]],
+  ]);
+  const childrenOf = (id: string) => bom.get(id) ?? [];
+  const now = new Date("2026-12-14T00:00:00.000Z");
+  const finished = placePlannedRun(
+    {
+      id: "run-4",
+      runNumber: "RUN-0004",
+      kind: "FINISHED",
+      plannedAt: new Date("2026-12-01T00:00:00.000Z"),
+      lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 200 }],
+    },
+    childrenOf,
+  );
+  assert(finished.month?.year === 2026 && finished.month.month === 12, "a 1 Dec UTC planned date is December in Sydney");
+  assert(finished.kind === "FINISHED", "a finished run stays a finished run");
+  const finishedQty = new Map(finished.demand.map((line) => [line.itemId, line.qty]));
+  assert(finishedQty.get("board") === 200, "a finished run demands the board as a whole unit");
+  assert(finishedQty.get("screw") === 800, "a finished run demands loose parts one level down");
+  assert(finishedQty.get("res") === undefined, "a finished run does not explode the board into its parts");
+  assert(finished.supply.length === 0, "a finished run supplies nothing");
+
+  const smd = placePlannedRun(
+    {
+      id: "smd-14",
+      runNumber: "SMD-0014",
+      kind: "SMD",
+      plannedAt: new Date("2026-12-01T00:00:00.000Z"),
+      lines: [{ itemId: "board", partNumber: "an3170_c_video", name: "Video board", qty: 200 }],
+    },
+    childrenOf,
+  );
+  assert(smd.supply.length === 1 && smd.supply[0]?.qty === 200 && smd.supply[0]?.itemId === "board", "an SMD run supplies its board");
+  assert(smd.demand.length === 1 && smd.demand[0]?.itemId === "res" && smd.demand[0]?.qty === 400, "an SMD run demands the board's parts");
+  assert(!smd.demand.some((line) => line.itemId === "board"), "an SMD run does not demand the board it builds");
+
+  const late = placePlannedRun(
+    {
+      id: "smd-late",
+      runNumber: "SMD-0099",
+      kind: "SMD",
+      plannedAt: new Date("2027-01-01T00:00:00.000Z"),
+      lines: [{ itemId: "board", partNumber: "an3170_c_video", name: "Video board", qty: 50 }],
+    },
+    childrenOf,
+  );
+  const undated = placePlannedRun(
+    {
+      id: "undated",
+      runNumber: "RUN-0099",
+      kind: "FINISHED",
+      plannedAt: null,
+      lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 10 }],
+    },
+    childrenOf,
+  );
+  const past = placePlannedRun(
+    {
+      id: "past",
+      runNumber: "RUN-0002",
+      kind: "OTHER",
+      plannedAt: new Date("2026-11-02T00:00:00.000Z"),
+      lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 70 }],
+    },
+    childrenOf,
+  );
+  assert(past.kind === "FINISHED", "a run that is not SMD is treated as a finished run");
+  assert(past.month?.month === 11, "2 Nov UTC is still November in Sydney");
+  const sydneyMonth = placePlannedRun(
+    {
+      id: "edge",
+      runNumber: "RUN-EDGE",
+      kind: "FINISHED",
+      plannedAt: new Date("2026-11-30T14:00:00.000Z"),
+      lines: [{ itemId: "u88", partNumber: "PROD-U88", name: "U88", qty: 30 }],
+    },
+    childrenOf,
+  );
+  assert(sydneyMonth.month?.month === 12, "late on 30 Nov UTC is 1 Dec in Sydney");
+
+  const grouped = groupPlannedRuns([finished, smd, late, undated, past], now);
+  assert(grouped.horizon.get("2026-12")?.map((run) => run.number).join(",") === "RUN-0004,SMD-0014", "December keeps the dated runs, run number order");
+  assert(grouped.horizon.get("2027-01")?.[0]?.number === "SMD-0099", "January keeps its own run");
+  assert(grouped.undated.length === 1 && grouped.undated[0]?.number === "RUN-0099", "a run with no date is listed and not given a month");
+  assert(grouped.outside.length === 1 && grouped.outside[0]?.number === "RUN-0002", "a run dated before this month sits outside the horizon");
+
+  const horizonQty = quantitiesInHorizon([finished, smd, late, undated, past], now);
+  assert(!horizonQty.demand.some((line) => line.source === "RUN-0099" || line.source === "RUN-0002"), "undated and past runs add no demand");
+  assert(!horizonQty.supply.some((line) => line.source === "RUN-0099"), "an undated run adds no supply");
+  const decBoardDemand = horizonQty.demand.filter((line) => line.monthKey === "2026-12" && line.itemId === "board").reduce((sum, line) => sum + line.qty, 0);
+  const decBoardSupply = horizonQty.supply.filter((line) => line.monthKey === "2026-12" && line.itemId === "board").reduce((sum, line) => sum + line.qty, 0);
+  assert(decBoardDemand === 200 && decBoardSupply === 200, "December's board is demanded by the finished run and supplied by the SMD run");
+
+  const covered = projectStock(
+    [{ itemId: "board", partNumber: "BOARD", name: "Board", onHand: 110, incoming: 0 }],
+    demandByMonth(["2026-12", "2027-01"], [{ monthKey: "2026-12", itemId: "board", qty: 200 }]),
+    2,
+    demandByMonth(["2026-12", "2027-01"], [{ monthKey: "2026-12", itemId: "board", qty: 200 }]),
+  );
+  assert(covered[0]?.months[0].balance === 110, "an SMD run in the same month covers the board the finished run needs");
+  assert(covered[0]?.firstShortMonth === null, "a covered board is not short");
+  assert(covered[0]?.months[0].supply === 200, "the month records the SMD supply");
+
+  const lateCover = projectStock(
+    [{ itemId: "board", partNumber: "BOARD", name: "Board", onHand: 0, incoming: 0 }],
+    demandByMonth(["2026-12", "2027-01"], [{ monthKey: "2026-12", itemId: "board", qty: 200 }]),
+    2,
+    demandByMonth(["2026-12", "2027-01"], [{ monthKey: "2027-01", itemId: "board", qty: 200 }]),
+  );
+  assert(lateCover[0]?.months[0].balance === -200, "a board is short when the SMD run is a later month");
+  assert(lateCover[0]?.months[1].balance === 0, "the later SMD run clears the board");
+  assert(lateCover[0]?.firstShortMonth === 0, "the first short month stays the month it first went negative");
+
+  const withForecast = demandByMonth(
+    ["2026-12"],
+    [
+      { monthKey: "2026-12", itemId: "screw", qty: 800 },
+      { monthKey: "2026-12", itemId: "screw", qty: 10 },
+    ],
+  );
+  assert(withForecast.get("screw")?.[0] === 810, "a forecast line adds on top of the run");
+  const labels = labelsByItem([
+    { itemId: "screw", source: "RUN-0004" },
+    { itemId: "screw", source: "FC-0001" },
+    { itemId: "screw", source: "RUN-0004" },
+  ]);
+  assert(labels.get("screw")?.join(",") === "FC-0001,RUN-0004", "demand is labelled with the forecast number and the run number");
+  assert(shortfallQty(0) === 0 && shortfallQty(3) === 0, "a covered balance has no shortfall");
+  assert(shortfallQty(-12.5) === 12.5, "a shortfall is the amount below zero");
+  assert(shortfallQty(-1e-9) === 0, "float dust is not a shortfall");
+
+  console.log("Finished goods:");
+  const goodsKeys = ["2026-12", "2027-01", "2027-02"];
+  const goodsBom = new Map<string, { childItemId: string }[]>([
+    ["video", [{ childItemId: "board" }]],
+    ["u88", [{ childItemId: "amp" }]],
+  ]);
+  const goodsNow = new Date("2026-12-14T00:00:00.000Z");
+  const goodsRuns = [
+    placePlannedRun({ id: "r4", runNumber: "RUN-0004", kind: "FINISHED", plannedAt: new Date("2026-12-01T00:00:00.000Z"), lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 200 }] }, () => []),
+    placePlannedRun({ id: "r6", runNumber: "RUN-0006", kind: "FINISHED", plannedAt: new Date("2027-01-01T00:00:00.000Z"), lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 300 }] }, () => []),
+    placePlannedRun({ id: "r7", runNumber: "RUN-0007", kind: "FINISHED", plannedAt: new Date("2027-02-01T00:00:00.000Z"), lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 500 }] }, () => []),
+    placePlannedRun({ id: "r8", runNumber: "RUN-0008", kind: "FINISHED", plannedAt: new Date("2027-01-01T00:00:00.000Z"), lines: [{ itemId: "u88", partNumber: "PROD-U88", name: "U88", qty: 30 }] }, () => []),
+    placePlannedRun({ id: "r9", runNumber: "RUN-0009", kind: "FINISHED", plannedAt: new Date("2027-02-01T00:00:00.000Z"), lines: [{ itemId: "u88", partNumber: "PROD-U88", name: "U88", qty: 50 }] }, () => []),
+    placePlannedRun({ id: "s14", runNumber: "SMD-0014", kind: "SMD", plannedAt: new Date("2026-12-01T00:00:00.000Z"), lines: [{ itemId: "board", partNumber: "an3170_c_video", name: "Video", qty: 200 }] }, () => []),
+    placePlannedRun({ id: "s17", runNumber: "SMD-0017", kind: "SMD", plannedAt: new Date("2027-01-01T00:00:00.000Z"), lines: [{ itemId: "board", partNumber: "an3170_c_video", name: "Video", qty: 300 }] }, () => []),
+    placePlannedRun({ id: "s20", runNumber: "SMD-0020", kind: "SMD", plannedAt: new Date("2027-02-01T00:00:00.000Z"), lines: [{ itemId: "board", partNumber: "an3170_c_video", name: "Video", qty: 500 }] }, () => []),
+    placePlannedRun({ id: "s23", runNumber: "SMD-0023", kind: "SMD", plannedAt: new Date("2027-01-01T00:00:00.000Z"), lines: [{ itemId: "amp", partNumber: "an3141_b_amp(U88)", name: "Amp", qty: 30 }] }, () => []),
+    placePlannedRun({ id: "s25", runNumber: "SMD-0025", kind: "SMD", plannedAt: new Date("2027-02-01T00:00:00.000Z"), lines: [{ itemId: "amp", partNumber: "an3141_b_amp(U88)", name: "Amp", qty: 50 }] }, () => []),
+    placePlannedRun({ id: "past", runNumber: "RUN-0002", kind: "FINISHED", plannedAt: new Date("2026-11-02T00:00:00.000Z"), lines: [{ itemId: "video", partNumber: "PROD-ENCDEC", name: "VIDEO One", qty: 70 }] }, () => []),
+    placePlannedRun({ id: "lone", runNumber: "SMD-0090", kind: "SMD", plannedAt: new Date("2026-12-01T00:00:00.000Z"), lines: [{ itemId: "orphan", partNumber: "an9999", name: "Orphan", qty: 4 }] }, () => []),
+  ];
+  const goods = finishedGoodsPlan(
+    groupPlannedRuns(goodsRuns, goodsNow).horizon.size
+      ? [...groupPlannedRuns(goodsRuns, goodsNow).horizon.values()].flat()
+      : [],
+    goodsKeys,
+    (id) => goodsBom.get(id) ?? [],
+  );
+  const video = goods.products.find((row) => row.partNumber === "PROD-ENCDEC");
+  const u88 = goods.products.find((row) => row.partNumber === "PROD-U88");
+  assert(video?.months.map((cell) => cell.qty).join(",") === "200,300,500", "Video One is 200 Dec, 300 Jan, 500 Feb");
+  assert(video?.months[0]?.runs[0]?.number === "RUN-0004", "December's Video One quantity is labelled RUN-0004");
+  assert(video?.boards.length === 1 && video.boards[0]?.months.map((cell) => cell.qty).join(",") === "200,300,500", "the video board's SMD runs sit under Video One");
+  assert(video?.boards[0]?.months[1]?.runs[0]?.number === "SMD-0017", "January's video board is labelled with its SMD run");
+  assert(u88?.months.map((cell) => cell.qty).join(",") === "0,30,50", "U88 is blank in December, 30 in January, 50 in February");
+  assert(u88?.boards[0]?.partNumber === "an3141_b_amp(U88)" && u88.boards[0]?.months.map((cell) => cell.qty).join(",") === "0,30,50", "the U88 amp board sits under U88");
+  assert(!goods.products.some((row) => row.months.some((cell) => cell.runs.some((run) => run.number === "RUN-0002"))), "a run before this month is not a finished-goods column");
+  assert(goods.unmatchedBoards.length === 1 && goods.unmatchedBoards[0]?.partNumber === "an9999", "an SMD board with no parent product is listed on its own");
 
   console.log("Missing-table detection:");
   assert(

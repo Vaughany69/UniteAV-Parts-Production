@@ -3,9 +3,14 @@
  * (`BomTree.leavesOf`), not the one-level netting a production run uses.
  *
  * A run stops at boards because those boards are already stock and exploding
- * them would count their parts twice. A forecast is the opposite question —
- * what has to be on the shelf for that month — so a product is walked all the
- * way to leaves. The caller stores the result; it is not recomputed on read.
+ * them would count their parts twice. A hand-entered forecast is the opposite
+ * question — what has to be on the shelf for that month — so a product added
+ * there is walked all the way to leaves. The caller stores the result; it is
+ * not recomputed on read.
+ *
+ * Planned production runs do not use this. The forecast reads those one level
+ * down (`from-runs.ts`), and an SMD run supplies the board instead of
+ * exploding it a second time.
  */
 
 export interface LeafLookup {
