@@ -1,10 +1,12 @@
 /**
- * Stock projection for scheduled forecasts.
+ * Stock projection for scheduled forecasts and planned production runs.
  *
  * Balance for a month is on-hand now, plus the undated incoming quantity from
- * open purchase orders, minus forecast demand from the first month through that
- * month. Incoming is not spread across months — the page shows it as its own
- * column and counts the whole figure from month one.
+ * open purchase orders, plus dated supply from the first month through that
+ * month (boards a planned SMD run builds), minus demand from the first month
+ * through that month. Purchase-order incoming is not spread across months —
+ * the page shows it as its own column and counts the whole figure from month
+ * one. SMD supply counts from the month the run is planned.
  *
  * This does not read or write stock. Callers pass the numbers in.
  */
@@ -12,8 +14,15 @@
 /** Ignore float dust. A balance this close to zero is still covered. */
 const EPS = 1e-6;
 
+/** How far below zero a balance is. Zero when the balance is covered. */
+export function shortfallQty(balance: number): number {
+  return balance < -EPS ? -balance : 0;
+}
+
 export interface ProjectionMonth {
   demand: number;
+  /** Dated supply arriving this month, from planned SMD runs. */
+  supply: number;
   balance: number;
 }
 
@@ -40,21 +49,26 @@ export function projectStock(
   stock: ProjectionStock[],
   demandByItem: Map<string, number[]>,
   monthCount: number,
+  supplyByItem?: Map<string, number[]>,
 ): PartProjection[] {
   const rows: PartProjection[] = [];
   for (const item of stock) {
     const demand = demandByItem.get(item.itemId) ?? [];
-    let through = 0;
+    const supply = supplyByItem?.get(item.itemId) ?? [];
+    let throughDemand = 0;
+    let throughSupply = 0;
     let firstShortMonth: number | null = null;
     const months: ProjectionMonth[] = [];
     let any = false;
     for (let i = 0; i < monthCount; i++) {
       const monthDemand = demand[i] ?? 0;
+      const monthSupply = supply[i] ?? 0;
       if (monthDemand > EPS) any = true;
-      through += monthDemand;
-      const balance = item.onHand + item.incoming - through;
+      throughDemand += monthDemand;
+      throughSupply += monthSupply;
+      const balance = item.onHand + item.incoming + throughSupply - throughDemand;
       if (firstShortMonth === null && balance < -EPS) firstShortMonth = i;
-      months.push({ demand: monthDemand, balance });
+      months.push({ demand: monthDemand, supply: monthSupply, balance });
     }
     if (!any) continue;
     rows.push({ ...item, months, firstShortMonth });

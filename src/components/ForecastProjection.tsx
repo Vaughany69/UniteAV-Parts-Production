@@ -77,6 +77,9 @@ export function ForecastProjection({
                 >
                   Incoming
                 </th>
+                <th className="px-4 py-2 font-medium" rowSpan={2} title="Run number or forecast number that demands this part.">
+                  From
+                </th>
                 <th className="px-4 py-2 font-medium" rowSpan={2}>
                   First short
                 </th>
@@ -107,6 +110,9 @@ export function ForecastProjection({
                   <td className="px-4 py-2 text-right tnum">
                     {row.incoming > 0 ? <span className="font-medium text-brand">{fmtQty(row.incoming)}</span> : "—"}
                   </td>
+                  <td className="px-4 py-2 text-xs text-ink-2">
+                    {row.sources.length === 0 ? "—" : row.sources.join(", ")}
+                  </td>
                   <td className="px-4 py-2 text-xs">
                     {row.firstShortMonth === null ? (
                       <span className="font-medium text-good">Covered</span>
@@ -116,13 +122,17 @@ export function ForecastProjection({
                   </td>
                   {months.map((month, index) => {
                     const demand = row.demand[index] ?? 0;
+                    const built = row.built[index] ?? 0;
                     const balance = row.balance[index] ?? 0;
                     const first = row.firstShortMonth === index;
                     const negative = row.firstShortMonth !== null && index >= row.firstShortMonth;
+                    const from = row.builtFrom[index] ?? [];
                     return (
                       <BalanceCells
                         key={month.key}
                         demand={demand}
+                        built={built}
+                        builtFrom={from}
                         balance={balance}
                         first={first}
                         negative={negative}
@@ -142,12 +152,12 @@ export function ForecastProjection({
 function MonthHeads() {
   return (
     <>
-      <th className="px-3 py-1 font-medium" title="Forecast demand for this month.">
+      <th className="px-3 py-1 font-medium" title="Demand this month from planned runs and forecasts.">
         Demand
       </th>
       <th
         className="px-3 py-1 font-medium"
-        title="On hand plus incoming, minus forecast demand from the current month through this one."
+        title="On hand, plus purchase orders, plus SMD boards planned this month or earlier, minus demand from the current month through this one."
       >
         Balance
       </th>
@@ -157,18 +167,30 @@ function MonthHeads() {
 
 function BalanceCells({
   demand,
+  built,
+  builtFrom,
   balance,
   first,
   negative,
 }: {
   demand: number;
+  built: number;
+  builtFrom: string[];
   balance: number;
   first: boolean;
   negative: boolean;
 }) {
+  const builtTitle = builtFrom.length > 0 ? `Built by ${builtFrom.join(", ")}` : "Planned SMD run";
   return (
     <>
-      <td className="px-3 py-2 text-right tnum">{demand > 0 ? fmtQty(demand) : "—"}</td>
+      <td className="px-3 py-2 text-right tnum">
+        {demand > 0 ? fmtQty(demand) : "—"}
+        {built > 0 && (
+          <div className="text-xs font-medium text-brand" title={builtTitle}>
+            +{fmtQty(built)} built
+          </div>
+        )}
+      </td>
       <td
         className={`px-3 py-2 text-right tnum ${negative ? "text-critical" : ""} ${first ? "font-semibold" : ""}`}
         title={first ? "First month below zero" : undefined}

@@ -51,7 +51,13 @@ export interface ProjectionRow {
   onHand: number;
   incoming: number;
   demand: number[];
+  /** Boards a planned SMD run adds in each month. Already included in `balance`. */
+  built: number[];
+  /** SMD run numbers that add `built` in each month. Parallel to `built`. */
+  builtFrom: string[][];
   balance: number[];
+  /** Run numbers and forecast numbers that demand this part. */
+  sources: string[];
   /** Index into the horizon, or null when the balance never goes below zero. */
   firstShortMonth: number | null;
 }
