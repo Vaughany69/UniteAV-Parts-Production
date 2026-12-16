@@ -23,6 +23,22 @@ export const EDITABLE = ["DRAFT"];
 export const SENT = ["ORDERED", "PARTIAL"];
 /** Anything short of fully received. */
 export const CANCELLABLE = ["DRAFT", "ORDERED", "PARTIAL"];
+
+/**
+ * The only status filed on the Received tab.
+ *
+ * A purchase order reaches RECEIVED when every line is fully in (an over-receipt
+ * still counts). PARTIAL means something is still outstanding, so that order stays
+ * on the open list with drafts, ordered orders and cancelled ones. Cancelling does
+ * not file an order as received.
+ */
+export const FILED_AS_RECEIVED = "RECEIVED";
+
+/** Open purchase-order list: every status except a fully received order. */
+export function staysOnOpenPurchaseOrderList(status: string): boolean {
+  return status !== FILED_AS_RECEIVED;
+}
+
 /**
  * Erasable: a draft nobody was ever sent, and a cancelled order nobody is still acting on.
  *
