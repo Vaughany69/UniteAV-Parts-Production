@@ -62,6 +62,9 @@ async function poForAction(poId: string, allowed: string[], what: string) {
 function revalidatePo(id?: string) {
   if (id) revalidatePath(`/purchase-orders/${id}`);
   revalidatePath("/purchase-orders");
+  // A receipt can move an order onto the Received page. Revalidating the parent
+  // page does not refresh a page beneath it.
+  revalidatePath("/purchase-orders/received");
   revalidatePath("/parts");
   revalidatePath("/products");
   revalidatePath("/to-order");
