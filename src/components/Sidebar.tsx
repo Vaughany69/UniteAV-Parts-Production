@@ -5,11 +5,18 @@ import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { roleAtLeast, type Role } from "@/lib/constants";
 
+interface NavChild {
+  href: string;
+  label: string;
+}
+
 interface NavItem {
   href: string;
   label: string;
   icon: string;
   minRole?: Role;
+  /** Indented under this item. Same role gate as the parent. */
+  children?: NavChild[];
 }
 
 const NAV: NavItem[] = [
@@ -22,23 +29,35 @@ const NAV: NavItem[] = [
   { href: "/forecast/products", label: "Finished goods", icon: "▦" },
   { href: "/forecast/components", label: "Components", icon: "◲" },
   { href: "/to-order", label: "To-Order", icon: "⤓" },
-  { href: "/purchase-orders", label: "Purchase Orders", icon: "▤", minRole: "MANAGER" },
+  {
+    href: "/purchase-orders",
+    label: "Purchase Orders",
+    icon: "▤",
+    minRole: "MANAGER",
+    children: [{ href: "/purchase-orders/received", label: "Received" }],
+  },
   { href: "/suppliers", label: "Suppliers", icon: "☰", minRole: "MANAGER" },
   { href: "/import", label: "Import BOM", icon: "⇪", minRole: "MANAGER" },
   { href: "/settings", label: "Settings & Users", icon: "⚙", minRole: "ADMIN" },
 ];
 
+function navHrefs(items: NavItem[]): string[] {
+  return items.flatMap((item) => [item.href, ...(item.children?.map((child) => child.href) ?? [])]);
+}
+
 /** The longest matching nav href wins, so Forecast is not also active on Finished goods. */
-function navActive(href: string, pathname: string): boolean {
+function navActive(href: string, pathname: string, hrefs: string[]): boolean {
   if (href === "/") return pathname === "/";
   if (pathname !== href && !pathname.startsWith(`${href}/`)) return false;
-  return !NAV.some(
-    (other) =>
-      other.href !== href &&
-      other.href.length > href.length &&
-      (pathname === other.href || pathname.startsWith(`${other.href}/`)),
+  return !hrefs.some(
+    (other) => other !== href && other.length > href.length && (pathname === other || pathname.startsWith(`${other}/`)),
   );
 }
+
+const linkClass = (active: boolean) =>
+  `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+    active ? "bg-brand/10 font-medium text-brand" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+  }`;
 
 export function Sidebar({
   user,
@@ -48,6 +67,8 @@ export function Sidebar({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const hrefs = navHrefs(NAV);
+  const visible = NAV.filter((n) => !n.minRole || roleAtLeast(user.role, n.minRole));
 
   return (
     <aside className="flex h-full w-full flex-col border-r bg-surface">
@@ -59,25 +80,41 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="flex-1 space-y-0.5 px-2 py-2">
-        {NAV.filter((n) => !n.minRole || roleAtLeast(user.role, n.minRole)).map((n) => {
-          const active = navActive(n.href, pathname);
-          return (
-            <Link
-              key={n.href}
-              href={n.href}
-              onClick={onNavigate}
-              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                active ? "bg-brand/10 font-medium text-brand" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
-              }`}
-            >
-              <span className="w-4 text-center text-xs" aria-hidden>
-                {n.icon}
-              </span>
-              {n.label}
-            </Link>
-          );
-        })}
+      <nav className="flex-1 px-2 py-2" aria-label="Primary">
+        <ul className="space-y-0.5">
+          {visible.map((n) => {
+            const active = navActive(n.href, pathname, hrefs);
+            return (
+              <li key={n.href}>
+                <Link href={n.href} onClick={onNavigate} aria-current={active ? "page" : undefined} className={linkClass(active)}>
+                  <span className="w-4 text-center text-xs" aria-hidden>
+                    {n.icon}
+                  </span>
+                  {n.label}
+                </Link>
+                {n.children ? (
+                  <ul className="mt-0.5 ml-5 space-y-0.5 border-l pl-1">
+                    {n.children.map((child) => {
+                      const childActive = navActive(child.href, pathname, hrefs);
+                      return (
+                        <li key={child.href}>
+                          <Link
+                            href={child.href}
+                            onClick={onNavigate}
+                            aria-current={childActive ? "page" : undefined}
+                            className={linkClass(childActive)}
+                          >
+                            {child.label}
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
       </nav>
 
       <div className="border-t px-3 py-3">

@@ -1,32 +1,27 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { currentUser } from "@/lib/rbac";
 import { roleAtLeast } from "@/lib/constants";
 import { getSettings } from "@/lib/metrics";
 import { createBlankPo } from "@/lib/po-actions";
-import { Card, EmptyState, Badge, input, btnPrimary } from "@/components/ui";
-import { PoStatusBadge } from "@/components/PoStatusBadge";
-import { DeletePoButton } from "@/components/DeletePoButton";
-import { fmtNum, fmtMoney, fmtDate } from "@/lib/format";
+import { loadPurchaseOrderSection } from "@/lib/po-list";
+import { Card, input, btnPrimary } from "@/components/ui";
+import { PurchaseOrderNav } from "@/components/PurchaseOrderNav";
+import { PurchaseOrderTable } from "@/components/PurchaseOrderTable";
 
 export default async function PurchaseOrdersPage() {
   const user = await currentUser();
   if (!roleAtLeast(user?.role, "MANAGER")) redirect("/");
 
-  const [settings, suppliers, pos] = await Promise.all([
+  const [settings, suppliers, { orders, counts }] = await Promise.all([
     getSettings(),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
-    prisma.purchaseOrder.findMany({
-      orderBy: { createdAt: "desc" },
-      include: { supplier: { select: { name: true } }, lines: { select: { qtyOrdered: true, unitCost: true } } },
-    }),
+    loadPurchaseOrderSection("open"),
   ]);
 
-  // Orders are placed in the supplier's currency, so a column of raw totals would be
-  // adding US dollars to Australian ones. The list shows what each one costs the business.
-  const total = (lines: { qtyOrdered: number; unitCost: number }[], fxToHome: number) =>
-    lines.reduce((s, l) => s + l.qtyOrdered * l.unitCost, 0) * fxToHome;
+  // The original empty copy when there are no orders at all. Once something has
+  // been fully received, say where those orders went.
+  const nothingAtAll = counts.open === 0 && counts.received === 0;
 
   return (
     <div className="space-y-6">
@@ -34,6 +29,8 @@ export default async function PurchaseOrdersPage() {
         <h1 className="text-xl font-semibold text-ink">Purchase Orders</h1>
         <p className="text-sm text-muted">Draft, order, and receive against POs. Receiving updates on-hand stock automatically.</p>
       </header>
+
+      <PurchaseOrderNav current="open" counts={counts} />
 
       <Card title="New blank PO">
         <form action={createBlankPo} className="flex flex-wrap items-end gap-2 p-4">
@@ -53,60 +50,16 @@ export default async function PurchaseOrdersPage() {
         </form>
       </Card>
 
-      <Card>
-        {pos.length === 0 ? (
-          <EmptyState title="No purchase orders yet." hint="Create one above, or from the To-Order page." />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs uppercase tracking-wide text-muted">
-                  <th className="px-4 py-2.5 font-medium">PO</th>
-                  <th className="px-4 py-2.5 font-medium">Supplier</th>
-                  <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Lines</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Total ({settings.currency})</th>
-                  <th className="px-4 py-2.5 font-medium">Created</th>
-                  <th className="px-4 py-2.5" />
-                </tr>
-              </thead>
-              <tbody>
-                {pos.map((po) => (
-                  <tr key={po.id} className="border-b last:border-0 hover:bg-surface-2">
-                    <td className="px-4 py-2.5">
-                      <Link href={`/purchase-orders/${po.id}`} className="font-medium text-ink hover:text-brand">
-                        {po.poNumber}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-2.5 text-ink-2">{po.supplier?.name ?? "—"}</td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <PoStatusBadge status={po.status} />
-                        {po.autoCreated && <Badge>Auto</Badge>}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 text-right tnum">{fmtNum(po.lines.length)}</td>
-                    <td className="px-4 py-2.5 text-right tnum">
-                      {fmtMoney(total(po.lines, po.fxToHome), settings.currency)}
-                      {po.currency !== settings.currency && (
-                        <div className="text-xs font-normal text-muted">placed in {po.currency}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-xs text-muted">{fmtDate(po.createdAt)}</td>
-                    {/* Never a live order — that gets cancelled, not erased. A cancelled
-                        one that took a delivery is refused server-side. */}
-                    <td className="px-4 py-2.5 text-right">
-                      {(po.status === "DRAFT" || po.status === "CANCELLED") && (
-                        <DeletePoButton poId={po.id} poNumber={po.poNumber} />
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <PurchaseOrderTable
+        orders={orders}
+        currency={settings.currency}
+        emptyTitle={nothingAtAll ? "No purchase orders yet." : "No open purchase orders."}
+        emptyHint={
+          nothingAtAll
+            ? "Create one above, or from the To-Order page."
+            : "Fully received orders are on the Received tab. A partial delivery stays here until every line is in."
+        }
+      />
     </div>
   );
 }
