@@ -7,14 +7,55 @@ import { requireRole } from "@/lib/rbac";
 import { getSettings } from "@/lib/metrics";
 import { loadBomTree } from "@/lib/bom/rollup";
 import { planRun } from "@/lib/production/netting";
+import { netOnHandDeltas } from "@/lib/production/stock-deltas";
 import { nextPoNumber, orderCurrencyFor, toOrderCurrency } from "@/lib/po-create";
 import { syncItemCostsFromLatestPo } from "@/lib/po-item-cost-sync";
 
 export type RunResult = { ok: true; message?: string } | { ok: false; error: string };
 
-function revalidateRun(id?: string) {
+/**
+ * Product and board pages whose on-hand a run can change: the lines on the run, plus any
+ * assembly or product its ledger has already moved. A finished build draws boards out of
+ * stock; an SMD run puts them in. Parts are not product pages — the parts list is
+ * refreshed separately.
+ */
+async function affectedProductIds(runId: string): Promise<string[]> {
+  const [lines, moved] = await Promise.all([
+    prisma.productionRunLine.findMany({
+      where: { runId },
+      select: { productItemId: true },
+    }),
+    prisma.inventoryTxn.findMany({
+      where: {
+        refType: "ProductionRun",
+        refId: runId,
+        item: { type: { in: ["PRODUCT", "ASSEMBLY"] } },
+      },
+      select: { itemId: true },
+      distinct: ["itemId"],
+    }),
+  ]);
+  return [...new Set([...lines.map((l) => l.productItemId), ...moved.map((m) => m.itemId)])];
+}
+
+/**
+ * Refresh the run, the stock lists, and each product or board page this run touches.
+ * `productIds` covers rows that will not still be on the ledger when this runs — an
+ * unbuild deletes those movements before the pages are refreshed.
+ */
+async function revalidateRun(id?: string, productIds?: Iterable<string>) {
   if (id) revalidatePath(`/production/${id}`);
-  for (const p of ["/production", "/parts", "/to-order", "/purchase-orders", "/"]) revalidatePath(p);
+  for (const p of ["/production", "/parts", "/products", "/to-order", "/purchase-orders", "/"]) {
+    revalidatePath(p);
+  }
+  const ids = new Set<string>();
+  if (productIds) {
+    for (const productId of productIds) if (productId) ids.add(productId);
+  }
+  if (id) {
+    for (const productId of await affectedProductIds(id)) ids.add(productId);
+  }
+  for (const productId of ids) revalidatePath(`/products/${productId}`);
 }
 
 export type RunKind = "SMD" | "FINISHED";
@@ -87,7 +128,7 @@ export async function createRun(_prev: RunResult | null, formData: FormData): Pr
         lines: { create: [...merged].map(([productItemId, qtyPlanned]) => ({ productItemId, qtyPlanned })) },
       },
     });
-    revalidateRun();
+    await revalidateRun();
     redirect(`/production/${run.id}`);
   } catch (e) {
     // redirect() throws by design — let it through.
@@ -116,7 +157,7 @@ export async function updateRunLines(_prev: RunResult | null, formData: FormData
         await prisma.productionRunLine.update({ where: { id: line.id }, data: { qtyPlanned: qty } });
       }
     }
-    revalidateRun(runId);
+    await revalidateRun(runId);
     return { ok: true, message: dropped > 0 ? `Run updated; ${dropped} line(s) removed.` : "Run updated." };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not update the run." };
@@ -160,7 +201,7 @@ export async function addRunLine(_prev: RunResult | null, formData: FormData): P
     } else {
       await prisma.productionRunLine.create({ data: { runId, productItemId, qtyPlanned: qty } });
     }
-    revalidateRun(runId);
+    await revalidateRun(runId);
     return { ok: true, message: "Product added to the run." };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not add the product." };
@@ -234,14 +275,19 @@ export async function buildRun(_prev: RunResult | null, formData: FormData): Pro
     // Every row is a direct requirement that physically left the shelf — nothing was
     // exploded, so there is no "I made this one instead of taking it" case. A shortfall
     // taken anyway goes negative, which is the honest record of being overdrawn.
+    // An SMD run is included: completing it consumes those components in full, and the
+    // board it finished is added back as stock below.
     const movements = [...plan.boards, ...plan.parts]
       .map((r) => ({ itemId: r.itemId, qty: -r.required }))
       .filter((m) => m.qty !== 0);
     const consumedCount = movements.length;
     // An SMD run's output is board stock, which is exactly what a finished build nets
     // against later. A finished product is not stocked — nothing consumes it.
+    // Kind and item type are both accepted: a run marked SMD always stocks the boards
+    // it completed, and an assembly line stocks itself even if the kind was recorded
+    // the other way.
     for (const b of built) {
-      if (b.qty > 0 && b.line.product.type === "ASSEMBLY") {
+      if (b.qty > 0 && (run.kind === "SMD" || b.line.product.type === "ASSEMBLY")) {
         movements.push({ itemId: b.line.productItemId, qty: b.qty });
       }
     }
@@ -278,10 +324,15 @@ export async function buildRun(_prev: RunResult | null, formData: FormData): Pro
               userId: user.id,
             })),
           });
-          const values = movements.map((m) => `('${m.itemId}',${m.qty})`).join(",");
-          await tx.$executeRawUnsafe(
-            `UPDATE "Item" AS i SET "onHand" = i."onHand" + v.delta FROM (VALUES ${values}) AS v(id, delta) WHERE i.id = v.id`,
-          );
+          // Ledger rows above stay one per movement. The balance update cannot: Postgres
+          // keeps a single VALUES row when the same item id appears twice.
+          const nets = netOnHandDeltas(movements);
+          if (nets.length > 0) {
+            const values = nets.map((m) => `('${m.itemId}',${m.qty})`).join(",");
+            await tx.$executeRawUnsafe(
+              `UPDATE "Item" AS i SET "onHand" = i."onHand" + v.delta FROM (VALUES ${values}) AS v(id, delta) WHERE i.id = v.id`,
+            );
+          }
         }
       },
       { timeout: 60000, maxWait: 20000 },
@@ -290,7 +341,7 @@ export async function buildRun(_prev: RunResult | null, formData: FormData): Pro
     const negatives = await prisma.item.count({
       where: { id: { in: movements.filter((m) => m.qty < 0).map((m) => m.itemId) }, onHand: { lt: 0 } },
     });
-    revalidateRun(runId);
+    await revalidateRun(runId);
     const total = built.reduce((s, b) => s + b.qty, 0);
     const intoStock = run.kind === "SMD" ? " into board stock" : "";
     return {
@@ -313,6 +364,9 @@ export async function unbuildRun(_prev: RunResult | null, formData: FormData): P
     if (!run) return { ok: false, error: "Run not found." };
     if (run.status !== "BUILT") return { ok: false, error: "Only a built run can be unbuilt." };
 
+    // Captured first: the transaction deletes the ledger rows, and those rows are how a
+    // consumed board (not one of the run's own lines) is known to the product pages.
+    const productIds = await affectedProductIds(runId);
     await prisma.$transaction(
       async (tx) => {
         await tx.$executeRawUnsafe(
@@ -329,7 +383,7 @@ export async function unbuildRun(_prev: RunResult | null, formData: FormData): P
       },
       { timeout: 60000, maxWait: 20000 },
     );
-    revalidateRun(runId);
+    await revalidateRun(runId, productIds);
     return { ok: true, message: `${run.runNumber} unbuilt — stock restored and it is planned again.` };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not unbuild the run." };
@@ -355,7 +409,7 @@ export async function deleteRun(runId: string): Promise<RunResult> {
       return { ok: false, error: `${run.runNumber} still has ${movements} stock movement(s) — unbuild it first.` };
 
     await prisma.productionRun.delete({ where: { id: runId } }); // lines cascade
-    revalidateRun();
+    await revalidateRun();
     return { ok: true, message: `Deleted ${run.runNumber}.` };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not delete the run." };
@@ -370,7 +424,7 @@ export async function cancelRun(_prev: RunResult | null, formData: FormData): Pr
     if (!run) return { ok: false, error: "Run not found." };
     if (run.status === "BUILT") return { ok: false, error: "Unbuild it first — it has already consumed stock." };
     await prisma.productionRun.update({ where: { id: runId }, data: { status: "CANCELLED" } });
-    revalidateRun(runId);
+    await revalidateRun(runId);
     return { ok: true, message: `${run.runNumber} cancelled.` };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not cancel the run." };
@@ -438,7 +492,7 @@ export async function orderRunShortfall(formData: FormData): Promise<void> {
     plan.shortParts.map((p) => p.itemId),
     user.id,
   );
-  revalidateRun(runId);
+  await revalidateRun(runId);
   if (!sync.ok) {
     const target = firstPoId ? `/purchase-orders/${firstPoId}` : `/production/${runId}`;
     redirect(`${target}?problem=${encodeURIComponent(sync.error)}`);
