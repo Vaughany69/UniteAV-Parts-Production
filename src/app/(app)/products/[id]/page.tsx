@@ -254,7 +254,16 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
         </div>
       </header>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-3 ${isAssembly ? "sm:grid-cols-3 xl:grid-cols-5" : "sm:grid-cols-4"}`}>
+        {isAssembly && (
+          <StatTile
+            label="On hand"
+            value={fmtNum(product.onHand)}
+            hint="this board in stock"
+            tone={product.onHand < 0 ? "bad" : "default"}
+            title="Assembled boards currently in stock — the count an SMD build increments and a finished build draws from."
+          />
+        )}
         <StatTile
           label={isAssembly ? "Total BOM cost" : "Total BOM cost / unit"}
           value={fmtMoney(totalCost, settings.currency)}
