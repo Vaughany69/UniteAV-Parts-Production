@@ -23,6 +23,32 @@ export const EDITABLE = ["DRAFT"];
 export const SENT = ["ORDERED", "PARTIAL"];
 /** Anything short of fully received. */
 export const CANCELLABLE = ["DRAFT", "ORDERED", "PARTIAL"];
+
+/**
+ * Statuses that stay on the open purchase-order list.
+ *
+ * A partial order is still open: something has arrived and something is still
+ * outstanding. Draft and ordered orders have not been closed either.
+ */
+export const OPEN_PO_STATUSES = ["DRAFT", "ORDERED", "PARTIAL"] as const;
+
+/**
+ * Statuses filed on the Received & Cancelled tab.
+ *
+ * The stored word is CANCELLED, with two Ls, as on PurchaseOrder.status.
+ * RECEIVED means every line is in, including an over-receipt. Cancelling an
+ * open order writes CANCELLED and moves it off the open list.
+ */
+export const CLOSED_PO_STATUSES = ["RECEIVED", "CANCELLED"] as const;
+
+/** Page for RECEIVED and CANCELLED orders. */
+export const CLOSED_PO_LIST_HREF = "/purchase-orders/closed";
+
+/** Open purchase-order list: draft, ordered, and partially received only. */
+export function staysOnOpenPurchaseOrderList(status: string): boolean {
+  return (OPEN_PO_STATUSES as readonly string[]).includes(status);
+}
+
 /**
  * Erasable: a draft nobody was ever sent, and a cancelled order nobody is still acting on.
  *

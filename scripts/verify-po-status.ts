@@ -16,6 +16,9 @@ import {
   statusAfterReceipts,
   overReceipts,
   readable,
+  OPEN_PO_STATUSES,
+  CLOSED_PO_STATUSES,
+  staysOnOpenPurchaseOrderList,
 } from "@/lib/po-status";
 
 const STATUSES = ["DRAFT", "ORDERED", "PARTIAL", "RECEIVED", "CANCELLED"];
@@ -83,6 +86,17 @@ check(
 );
 check("editing a draft is allowed", statusRefusal("PO-0008", "DRAFT", EDITABLE, "Editing lines"), null);
 check("readable() reads as a sentence", readable(SENT), "ordered or partial");
+
+console.log("\nWhich orders stay on the open list");
+check("open statuses", OPEN_PO_STATUSES, ["DRAFT", "ORDERED", "PARTIAL"]);
+check("received and cancelled leave the open list", CLOSED_PO_STATUSES, ["RECEIVED", "CANCELLED"]);
+for (const s of STATUSES) {
+  check(
+    `${s} stays on the open list`,
+    staysOnOpenPurchaseOrderList(s),
+    s === "DRAFT" || s === "ORDERED" || s === "PARTIAL",
+  );
+}
 
 console.log("\nStatus after a delivery");
 const ordered10 = [{ id: "a", qtyOrdered: 10, qtyReceived: 0 }];

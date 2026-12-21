@@ -25,6 +25,7 @@ import { fmtNum, fmtMoney, fmtCost, fmtDate } from "@/lib/format";
 import { toHome } from "@/lib/fx";
 import { getSettings } from "@/lib/metrics";
 import { comparePoLines, isStockLine, sumLineAmounts } from "@/lib/po-line";
+import { CLOSED_PO_LIST_HREF, staysOnOpenPurchaseOrderList } from "@/lib/po-status";
 
 export default async function PurchaseOrderDetail({
   params,
@@ -73,6 +74,7 @@ export default async function PurchaseOrderDetail({
   const isDraft = po.status === "DRAFT";
   const isOpen = po.status === "ORDERED" || po.status === "PARTIAL";
   const closed = po.status === "RECEIVED" || po.status === "CANCELLED";
+  const onOpenList = staysOnOpenPurchaseOrderList(po.status);
   // A sent order can go back to draft only while nothing has arrived — a receipt is a real
   // stock movement, and reopening the order it was booked against orphans it.
   const nothingReceived = lines.every((l) => l.qtyReceived === 0);
@@ -81,8 +83,11 @@ export default async function PurchaseOrderDetail({
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link href="/purchase-orders" className="text-xs text-muted hover:text-brand">
-            ← Purchase Orders
+          <Link
+            href={onOpenList ? "/purchase-orders" : CLOSED_PO_LIST_HREF}
+            className="text-xs text-muted hover:text-brand"
+          >
+            ← {onOpenList ? "Purchase Orders" : "Received & Cancelled"}
           </Link>
           <div className="mt-1 flex items-center gap-3">
             <h1 className="text-xl font-semibold text-ink">{po.poNumber}</h1>
@@ -524,7 +529,7 @@ export default async function PurchaseOrderDetail({
               poId={po.id}
               poNumber={po.poNumber}
               label="Delete this order"
-              redirectTo="/purchase-orders"
+              redirectTo={CLOSED_PO_LIST_HREF}
             />
           </div>
           <p className="px-4 pb-4 text-xs text-muted">
