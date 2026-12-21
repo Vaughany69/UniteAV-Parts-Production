@@ -14,7 +14,7 @@ function homeTotal(lines: { qtyOrdered: number; unitCost: number }[], fxToHome: 
   return lines.reduce((sum, line) => sum + line.qtyOrdered * line.unitCost, 0) * fxToHome;
 }
 
-/** The purchase-order table. Same columns on the open list and the Received tab. */
+/** The purchase-order table. Same columns, newest first, on both tabs. */
 export function PurchaseOrderTable({
   orders,
   currency,

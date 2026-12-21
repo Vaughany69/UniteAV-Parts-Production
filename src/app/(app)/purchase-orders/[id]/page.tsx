@@ -25,7 +25,7 @@ import { fmtNum, fmtMoney, fmtCost, fmtDate } from "@/lib/format";
 import { toHome } from "@/lib/fx";
 import { getSettings } from "@/lib/metrics";
 import { comparePoLines, isStockLine, sumLineAmounts } from "@/lib/po-line";
-import { staysOnOpenPurchaseOrderList } from "@/lib/po-status";
+import { CLOSED_PO_LIST_HREF, staysOnOpenPurchaseOrderList } from "@/lib/po-status";
 
 export default async function PurchaseOrderDetail({
   params,
@@ -84,10 +84,10 @@ export default async function PurchaseOrderDetail({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Link
-            href={onOpenList ? "/purchase-orders" : "/purchase-orders/received"}
+            href={onOpenList ? "/purchase-orders" : CLOSED_PO_LIST_HREF}
             className="text-xs text-muted hover:text-brand"
           >
-            ← {onOpenList ? "Purchase Orders" : "Received"}
+            ← {onOpenList ? "Purchase Orders" : "Received & Cancelled"}
           </Link>
           <div className="mt-1 flex items-center gap-3">
             <h1 className="text-xl font-semibold text-ink">{po.poNumber}</h1>
@@ -529,7 +529,7 @@ export default async function PurchaseOrderDetail({
               poId={po.id}
               poNumber={po.poNumber}
               label="Delete this order"
-              redirectTo="/purchase-orders"
+              redirectTo={CLOSED_PO_LIST_HREF}
             />
           </div>
           <p className="px-4 pb-4 text-xs text-muted">

@@ -20,8 +20,8 @@ export default async function PurchaseOrdersPage() {
   ]);
 
   // The original empty copy when there are no orders at all. Once something has
-  // been fully received, say where those orders went.
-  const nothingAtAll = counts.open === 0 && counts.received === 0;
+  // been received or cancelled, say where those orders went.
+  const nothingAtAll = counts.open === 0 && counts.closed === 0;
 
   return (
     <div className="space-y-6">
@@ -57,7 +57,7 @@ export default async function PurchaseOrdersPage() {
         emptyHint={
           nothingAtAll
             ? "Create one above, or from the To-Order page."
-            : "Fully received orders are on the Received tab. A partial delivery stays here until every line is in."
+            : "Received and cancelled orders are on the Received & Cancelled tab. A partial delivery stays here until every line is in."
         }
       />
     </div>

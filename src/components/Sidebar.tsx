@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { roleAtLeast, type Role } from "@/lib/constants";
+import { CLOSED_PO_LIST_HREF } from "@/lib/po-status";
 
 interface NavChild {
   href: string;
@@ -34,7 +35,7 @@ const NAV: NavItem[] = [
     label: "Purchase Orders",
     icon: "▤",
     minRole: "MANAGER",
-    children: [{ href: "/purchase-orders/received", label: "Received" }],
+    children: [{ href: CLOSED_PO_LIST_HREF, label: "Received & Cancelled" }],
   },
   { href: "/suppliers", label: "Suppliers", icon: "☰", minRole: "MANAGER" },
   { href: "/import", label: "Import BOM", icon: "⇪", minRole: "MANAGER" },

@@ -21,6 +21,7 @@ import {
   statusRefusal,
   overReceipts,
   overMessage,
+  CLOSED_PO_LIST_HREF,
 } from "@/lib/po-status";
 
 /** Same shape as every other action result, so the delete button can show the reason. */
@@ -62,9 +63,9 @@ async function poForAction(poId: string, allowed: string[], what: string) {
 function revalidatePo(id?: string) {
   if (id) revalidatePath(`/purchase-orders/${id}`);
   revalidatePath("/purchase-orders");
-  // A receipt can move an order onto the Received page. Revalidating the parent
-  // page does not refresh a page beneath it.
-  revalidatePath("/purchase-orders/received");
+  // Receiving or cancelling moves an order onto the closed page. Revalidating
+  // the parent page does not refresh a page beneath it.
+  revalidatePath(CLOSED_PO_LIST_HREF);
   revalidatePath("/parts");
   revalidatePath("/products");
   revalidatePath("/to-order");
