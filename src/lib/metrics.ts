@@ -2,6 +2,7 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { computeReorder, type ReorderResult } from "@/lib/reorder";
+import { isStockLine } from "@/lib/po-line";
 import { SENT } from "@/lib/po-status";
 import { loadBomTree } from "@/lib/bom/rollup";
 import { planRun } from "@/lib/production/netting";
@@ -97,15 +98,24 @@ export interface PartRow {
 /**
  * Remaining on-order quantity per item = qtyOrdered − qtyReceived summed over
  * sent purchase orders (ORDERED / PARTIAL). Items with nothing outstanding are omitted.
+ *
+ * Stock lines only. A non-inventory charge has no item and must not add to
+ * incoming stock, a forecast, or a reorder.
  */
+const stockOnOrder = {
+  lineType: "STOCK",
+  itemId: { not: null },
+} as const;
+
 export const getOnOrderQtyMap = cache(async (): Promise<Map<string, number>> => {
   const grouped = await prisma.purchaseOrderLine.groupBy({
     by: ["itemId"],
-    where: { purchaseOrder: { status: { in: SENT } } },
+    where: { ...stockOnOrder, purchaseOrder: { status: { in: SENT } } },
     _sum: { qtyOrdered: true, qtyReceived: true },
   });
   const map = new Map<string, number>();
   for (const g of grouped) {
+    if (!g.itemId) continue;
     const remaining = (g._sum.qtyOrdered ?? 0) - (g._sum.qtyReceived ?? 0);
     if (remaining > 0) map.set(g.itemId, remaining);
   }
@@ -122,7 +132,8 @@ export interface OnOrderSource {
 }
 
 type OnOrderSourceLine = {
-  itemId: string;
+  itemId: string | null;
+  lineType?: string | null;
   qtyOrdered: number;
   qtyReceived: number;
   purchaseOrder: {
@@ -142,6 +153,7 @@ type OnOrderSourceLine = {
 export function groupOnOrderSources(lines: OnOrderSourceLine[]): Map<string, OnOrderSource[]> {
   const byItem = new Map<string, Map<string, OnOrderSource>>();
   for (const line of lines) {
+    if (!isStockLine(line)) continue;
     const qty = line.qtyOrdered - line.qtyReceived;
     if (qty <= 0) continue;
     const po = line.purchaseOrder;
@@ -177,6 +189,7 @@ export function groupOnOrderSources(lines: OnOrderSourceLine[]): Map<string, OnO
 
 const onOrderSourceSelect = {
   itemId: true,
+  lineType: true,
   qtyOrdered: true,
   qtyReceived: true,
   purchaseOrder: {
@@ -191,6 +204,7 @@ const onOrderSourceSelect = {
 /** Sent orders only. A draft, a received order, and a cancelled order are not on order. */
 function sentOrderLinesWhere(itemId?: string) {
   return {
+    ...stockOnOrder,
     ...(itemId ? { itemId } : {}),
     purchaseOrder: { status: { in: SENT } },
   };
@@ -333,7 +347,7 @@ export async function getPartRow(id: string): Promise<PartRow | null> {
     }),
     prisma.purchaseOrderLine.aggregate({
       _sum: { qtyOrdered: true, qtyReceived: true },
-      where: { itemId: id, purchaseOrder: { status: { in: SENT } } },
+      where: { itemId: id, lineType: "STOCK", purchaseOrder: { status: { in: SENT } } },
     }),
   ]);
   if (!item) return null;
@@ -383,10 +397,10 @@ export async function getDashboardData() {
 /** Item ids that already sit on an open (draft/ordered/partial) purchase order. */
 export async function getOnOrderItemIds(): Promise<Set<string>> {
   const lines = await prisma.purchaseOrderLine.findMany({
-    where: { purchaseOrder: { status: { in: ["DRAFT", "ORDERED", "PARTIAL"] } } },
+    where: { ...stockOnOrder, purchaseOrder: { status: { in: ["DRAFT", "ORDERED", "PARTIAL"] } } },
     select: { itemId: true },
   });
-  return new Set(lines.map((l) => l.itemId));
+  return new Set(lines.flatMap((l) => (l.itemId ? [l.itemId] : [])));
 }
 
 /** Parts needing reorder, grouped by supplier, for the To-Order page.

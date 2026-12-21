@@ -25,6 +25,7 @@ export default async function PurchaseOrdersPage() {
 
   // Orders are placed in the supplier's currency, so a column of raw totals would be
   // adding US dollars to Australian ones. The list shows what each one costs the business.
+  // Every line is included, a non-inventory charge as well as a part.
   const total = (lines: { qtyOrdered: number; unitCost: number }[], fxToHome: number) =>
     lines.reduce((s, l) => s + l.qtyOrdered * l.unitCost, 0) * fxToHome;
 

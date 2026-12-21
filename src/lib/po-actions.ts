@@ -5,11 +5,12 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/rbac";
 import { roleAtLeast } from "@/lib/constants";
-import { applyTxn } from "@/lib/inventory";
 import { getToOrderBySupplier, getSettings } from "@/lib/metrics";
 import { nextPoNumber, orderCurrencyFor, toOrderCurrency, toHomeCurrency } from "@/lib/po-create";
 import { conversionIsReliable, type CostLine } from "@/lib/po-item-cost";
 import { previewItemCostSync, syncItemCostsFromLatestPo, withItemCostUpdates } from "@/lib/po-item-cost-sync";
+import { cleanChargeDescription, isStockLine, nonStockCreateData, stockItemIds } from "@/lib/po-line";
+import { bookReceipts } from "@/lib/po-receive";
 import { findItemByMpn } from "@/lib/mpn";
 import type { ActionResult } from "@/lib/actions";
 import {
@@ -18,7 +19,6 @@ import {
   CANCELLABLE,
   DELETABLE,
   statusRefusal,
-  statusAfterReceipts,
   overReceipts,
   overMessage,
 } from "@/lib/po-status";
@@ -77,7 +77,7 @@ interface PoForPrices {
   currency: string;
   fxToHome: number;
   supplierId: string | null;
-  lines: { id: string; itemId: string; unitCost: number }[];
+  lines: { id: string; itemId: string | null; lineType: string; unitCost: number }[];
 }
 
 /**
@@ -100,26 +100,30 @@ async function applyLinePrices(
   onlyLineId?: string,
 ): Promise<{ error: string | null; note: string | null }> {
   const source = onlyLineId ? po.lines.filter((line) => line.id === onlyLineId) : po.lines;
-  const pending: { id: string; itemId: string; nextCost: number }[] = [];
+  const pending: { id: string; itemId: string | null; lineType: string; nextCost: number }[] = [];
   for (const line of source) {
     const raw = formData.get(`cost_${line.id}`);
     if (raw == null || String(raw).trim() === "") continue;
     const cost = Number(raw);
     if (!Number.isFinite(cost) || cost < 0 || cost === line.unitCost) continue;
-    pending.push({ id: line.id, itemId: line.itemId, nextCost: cost });
+    pending.push({ id: line.id, itemId: line.itemId, lineType: line.lineType, nextCost: cost });
   }
   if (pending.length === 0) return { error: null, note: null };
 
+  // A charge has no part to reprice. Its unit cost is still saved below.
   // Check every part before writing any line, so a missing supplier doesn't
   // leave half the order repriced and the rest untouched.
-  const preview = await previewItemCostSync(
-    pending.map((line) => line.itemId),
-    (lines) =>
-      lines.map((line) => {
-        const next = pending.find((change) => change.id === line.lineId);
-        return next ? { ...line, unitCost: next.nextCost } : line;
-      }),
-  );
+  const stockPending = pending.filter((line) => isStockLine(line));
+  const preview = stockPending.length
+    ? await previewItemCostSync(
+        stockPending.map((line) => line.itemId),
+        (lines) =>
+          lines.map((line) => {
+            const next = stockPending.find((change) => change.id === line.lineId);
+            return next ? { ...line, unitCost: next.nextCost } : line;
+          }),
+      )
+    : { ok: true as const, updates: [], note: null };
   if (!preview.ok) return { error: preview.error, note: null };
 
   await withItemCostUpdates(preview.updates, userId, async (tx) => {
@@ -227,9 +231,10 @@ export async function setPoSupplier(formData: FormData): Promise<void> {
   const nextCosts = new Map(
     po.lines.map((line) => [line.id, lineCostInCurrency(line.unitCost, po.fxToHome, fxToHome, currencyChanged)]),
   );
-  const preview = shouldSync
+  const itemIds = stockItemIds(po.lines);
+  const preview = shouldSync && itemIds.length > 0
     ? await previewItemCostSync(
-        po.lines.map((line) => line.itemId),
+        itemIds,
         (lines) =>
           lines.map((line) => {
             if (line.poId !== po.id) return line;
@@ -292,12 +297,25 @@ export async function updatePoLines(formData: FormData): Promise<void> {
   const poId = String(formData.get("poId") ?? "");
   const po = await poForAction(poId, EDITABLE, "Editing lines");
 
+  const descriptions: { id: string; description: string }[] = [];
+  for (const line of po.lines) {
+    if (isStockLine(line)) continue;
+    const raw = formData.get(`desc_${line.id}`);
+    if (raw == null) continue;
+    const cleaned = cleanChargeDescription(String(raw));
+    if (!cleaned.ok) refuse(poId, cleaned.error);
+    if (cleaned.description !== (line.description ?? "")) descriptions.push({ id: line.id, description: cleaned.description });
+  }
+
   for (const line of po.lines) {
     const raw = formData.get(`qty_${line.id}`);
     if (raw == null || String(raw).trim() === "") continue;
     const qty = Number(raw);
     if (!Number.isFinite(qty) || qty < 0 || qty === line.qtyOrdered) continue;
     await prisma.purchaseOrderLine.update({ where: { id: line.id }, data: { qtyOrdered: qty } });
+  }
+  for (const update of descriptions) {
+    await prisma.purchaseOrderLine.update({ where: { id: update.id }, data: { description: update.description } });
   }
   const price = await applyLinePrices(po, formData, user.id);
   if (price.error) refuse(poId, price.error);
@@ -337,6 +355,13 @@ export async function removePoLine(lineId: string, formData: FormData): Promise<
   if (!line) refuse(po.id, "That line is not on this order.");
   if (line.qtyReceived > 0)
     refuse(po.id, `${line.qtyReceived} of that line has already been received, so it can't be removed.`);
+
+  // A charge is not a part. Removing it does not reprice anything.
+  if (!isStockLine(line)) {
+    await prisma.purchaseOrderLine.delete({ where: { id: lineId } });
+    revalidatePo(poId);
+    return;
+  }
 
   // The part cost follows whatever order is still the latest after this line is gone.
   // If nothing remains, the cost stays — it is not cleared.
@@ -408,12 +433,40 @@ export async function addPoLine(formData: FormData): Promise<void> {
       });
     } else {
       await tx.purchaseOrderLine.create({
-        data: { purchaseOrderId: poId, itemId: item.id, qtyOrdered: qty, unitCost: nextCost },
+        data: {
+          purchaseOrderId: poId,
+          itemId: item.id,
+          lineType: "STOCK",
+          qtyOrdered: qty,
+          unitCost: nextCost,
+        },
       });
     }
   });
   revalidatePo(poId);
   if (preview.note) notify(poId, preview.note);
+}
+
+/**
+ * Add a tooling, NRE, freight, or other charge. No inventory part is involved,
+ * so the part cost and the stock ledger are left alone.
+ */
+export async function addNonStockPoLine(formData: FormData): Promise<void> {
+  await requireRole("MANAGER");
+  const poId = String(formData.get("poId") ?? "");
+  await poForAction(poId, EDITABLE, "Adding a charge");
+  const costRaw = String(formData.get("unitCost") ?? "").trim();
+  if (costRaw === "") refuse(poId, "Enter a unit cost for the charge.");
+  const parsed = nonStockCreateData({
+    description: String(formData.get("description") ?? ""),
+    qty: Number(String(formData.get("qty") ?? "1")),
+    unitCost: Number(costRaw),
+  });
+  if (!parsed.ok) refuse(poId, parsed.error);
+  await prisma.purchaseOrderLine.create({
+    data: { purchaseOrderId: poId, ...parsed.data },
+  });
+  revalidatePo(poId);
 }
 
 /**
@@ -454,7 +507,7 @@ export async function deletePo(poId: string): Promise<PoDeleteResult> {
       };
 
     const preview = await previewItemCostSync(
-      po.lines.map((line) => line.itemId),
+      stockItemIds(po.lines),
       (lines) => lines.filter((line) => line.poId !== poId),
     );
     if (!preview.ok) return { ok: false, error: preview.error };
@@ -481,7 +534,7 @@ export async function markPoOrdered(formData: FormData): Promise<void> {
   // can make this order the latest one for its parts.
   const orderedAt = new Date();
   const preview = await previewItemCostSync(
-    po.lines.map((line) => line.itemId),
+    stockItemIds(po.lines),
     (lines) => lines.map((line) => (line.poId === po.id ? { ...line, orderedAt } : line)),
   );
   if (!preview.ok) refuse(po.id, preview.error);
@@ -515,7 +568,7 @@ export async function returnPoToDraft(formData: FormData): Promise<void> {
 
   // Clearing the sent date puts the order date back to the day the draft was raised.
   const preview = await previewItemCostSync(
-    po.lines.map((line) => line.itemId),
+    stockItemIds(po.lines),
     (lines) => lines.map((line) => (line.poId === po.id ? { ...line, orderedAt: null } : line)),
   );
   if (!preview.ok) refuse(po.id, preview.error);
@@ -541,47 +594,6 @@ export async function cancelPo(formData: FormData): Promise<void> {
   await prisma.purchaseOrder.update({ where: { id }, data: { status: "CANCELLED" } });
   revalidatePo(id);
   if (po.status === "PARTIAL") notify(po.id, `${po.poNumber} cancelled — what had already arrived stays received.`);
-}
-
-interface PoForReceipt {
-  id: string;
-  poNumber: string;
-  status: string;
-}
-
-/**
- * Book receipts against a PO: RECEIPT ledger entries, on-hand, per-line received totals,
- * and the resulting status. RECEIVED only once every line is fully in; PARTIAL while some
- * of the order is still outstanding.
- */
-async function bookReceipts(
-  po: PoForReceipt,
-  receipts: { lineId: string; itemId: string; qty: number }[],
-  userId: string,
-): Promise<void> {
-  if (receipts.length === 0) return;
-  await prisma.$transaction(
-    async (tx) => {
-      for (const r of receipts) {
-        await applyTxn(tx, {
-          itemId: r.itemId,
-          qtyDelta: r.qty,
-          type: "RECEIPT",
-          refType: "PurchaseOrder",
-          refId: po.id,
-          note: `Received on ${po.poNumber}`,
-          userId,
-        });
-        await tx.purchaseOrderLine.update({ where: { id: r.lineId }, data: { qtyReceived: { increment: r.qty } } });
-      }
-      const lines = await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
-      await tx.purchaseOrder.update({
-        where: { id: po.id },
-        data: { status: statusAfterReceipts(lines, po.status) },
-      });
-    },
-    { timeout: 60000, maxWait: 20000 },
-  );
 }
 
 /** Parse a recv_<lineId> input. Blank means "nothing arrived for this line" — not zero-fill. */
@@ -610,9 +622,10 @@ export async function receivePo(formData: FormData): Promise<void> {
     priceNote = price.note;
   }
 
-  const receipts = po.lines
-    .map((line) => ({ lineId: line.id, itemId: line.itemId, qty: receivedQty(formData, line.id) }))
-    .filter((r): r is { lineId: string; itemId: string; qty: number } => r.qty !== null);
+  const receipts = po.lines.flatMap((line) => {
+    const qty = receivedQty(formData, line.id);
+    return qty == null ? [] : [{ lineId: line.id, itemId: line.itemId, lineType: line.lineType, qty }];
+  });
   if (receipts.length === 0) refuse(po.id, "Nothing was entered to receive. Type a quantity against the lines that arrived.");
 
   await bookReceipts(po, receipts, user.id);
@@ -644,7 +657,7 @@ export async function receivePoLine(lineId: string, formData: FormData): Promise
   const qty = receivedQty(formData, lineId) ?? Math.max(0, line.qtyOrdered - line.qtyReceived);
   if (qty <= 0) refuse(po.id, "That line is already fully received.");
 
-  await bookReceipts(po, [{ lineId, itemId: line.itemId, qty }], user.id);
+  await bookReceipts(po, [{ lineId, itemId: line.itemId, lineType: line.lineType, qty }], user.id);
   revalidatePo(poId);
 
   const over = overReceipts(po.lines, [{ lineId, qty }]);
@@ -665,9 +678,10 @@ export async function receivePoRemaining(formData: FormData): Promise<void> {
     priceNote = price.note;
   }
 
-  const receipts = po.lines
-    .map((line) => ({ lineId: line.id, itemId: line.itemId, qty: Math.max(0, line.qtyOrdered - line.qtyReceived) }))
-    .filter((r) => r.qty > 0);
+  const receipts = po.lines.flatMap((line) => {
+    const qty = Math.max(0, line.qtyOrdered - line.qtyReceived);
+    return qty > 0 ? [{ lineId: line.id, itemId: line.itemId, lineType: line.lineType, qty }] : [];
+  });
   if (receipts.length === 0) refuse(po.id, `Every line on ${po.poNumber} is already received.`);
 
   await bookReceipts(po, receipts, user.id);

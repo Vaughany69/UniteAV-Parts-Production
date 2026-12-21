@@ -10,6 +10,7 @@ import {
   savePoLinePrices,
   removePoLine,
   addPoLine,
+  addNonStockPoLine,
   markPoOrdered,
   returnPoToDraft,
   cancelPo,
@@ -23,6 +24,7 @@ import { DeletePoButton } from "@/components/DeletePoButton";
 import { fmtNum, fmtMoney, fmtCost, fmtDate } from "@/lib/format";
 import { toHome } from "@/lib/fx";
 import { getSettings } from "@/lib/metrics";
+import { comparePoLines, isStockLine, sumLineAmounts } from "@/lib/po-line";
 
 export default async function PurchaseOrderDetail({
   params,
@@ -44,7 +46,7 @@ export default async function PurchaseOrderDetail({
       where: { id },
       include: {
         supplier: true,
-        lines: { include: { item: { select: { id: true, partNumber: true, name: true, mpn: true, onHand: true } } }, orderBy: { item: { partNumber: "asc" } } },
+        lines: { include: { item: { select: { id: true, partNumber: true, name: true, mpn: true, onHand: true } } } },
       },
     }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
@@ -57,9 +59,12 @@ export default async function PurchaseOrderDetail({
   ]);
   if (!po) notFound();
 
+  // Sort in memory. Ordering by the optional part relation in the query would
+  // drop a charge line if the join were inner, and a charge has no part number.
+  const lines = [...po.lines].sort(comparePoLines);
   const cur = po.currency;
   const home = settings.currency;
-  const total = po.lines.reduce((s, l) => s + l.qtyOrdered * l.unitCost, 0);
+  const total = sumLineAmounts(lines);
   // Every figure on this order is in the supplier's currency. The second figure is what it
   // costs the business, at the rate frozen when the order was raised — it does not move
   // with the market afterwards. An order already in the home currency needs no second one.
@@ -70,7 +75,7 @@ export default async function PurchaseOrderDetail({
   const closed = po.status === "RECEIVED" || po.status === "CANCELLED";
   // A sent order can go back to draft only while nothing has arrived — a receipt is a real
   // stock movement, and reopening the order it was booked against orphans it.
-  const nothingReceived = po.lines.every((l) => l.qtyReceived === 0);
+  const nothingReceived = lines.every((l) => l.qtyReceived === 0);
 
   return (
     <div className="space-y-6">
@@ -84,7 +89,7 @@ export default async function PurchaseOrderDetail({
             <PoStatusBadge status={po.status} />
           </div>
           <p className="mt-1 text-sm text-ink-2">
-            {po.supplier?.name ?? "Unassigned supplier"} · {fmtNum(po.lines.length)} line(s) ·{" "}
+            {po.supplier?.name ?? "Unassigned supplier"} · {fmtNum(lines.length)} line(s) ·{" "}
             <span className="font-semibold">{fmtMoney(total, cur)}</span>
             {inHome(total) != null && <> · {fmtMoney(inHome(total), home)} to you</>}
             {po.orderedAt ? ` · ordered ${fmtDate(po.orderedAt)}` : ` · created ${fmtDate(po.createdAt)}`}
@@ -196,8 +201,8 @@ export default async function PurchaseOrderDetail({
       )}
 
       <Card title="Lines">
-        {po.lines.length === 0 ? (
-          <EmptyState title="No lines yet." hint={canManage ? "Add parts below." : undefined} />
+        {lines.length === 0 ? (
+          <EmptyState title="No lines yet." hint={canManage ? "Add a part or a charge below." : undefined} />
         ) : isOpen ? (
           /* RECEIVE MODE */
           <form action={receivePo}>
@@ -206,7 +211,7 @@ export default async function PurchaseOrderDetail({
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-xs uppercase tracking-wide text-muted">
-                    <th className="px-4 py-2 font-medium">Part</th>
+                    <th className="px-4 py-2 font-medium">Item</th>
                     <th className="px-4 py-2 text-right font-medium">Ordered</th>
                     <th className="px-4 py-2 text-right font-medium">Received</th>
                     <th className="px-4 py-2 text-right font-medium">Outstanding</th>
@@ -217,16 +222,14 @@ export default async function PurchaseOrderDetail({
                   </tr>
                 </thead>
                 <tbody>
-                  {po.lines.map((l) => {
+                  {lines.map((l) => {
                     const remaining = Math.max(0, l.qtyOrdered - l.qtyReceived);
                     const done = remaining <= 0;
+                    const label = l.item?.partNumber ?? l.description ?? "charge";
                     return (
                       <tr key={l.id} className="border-b last:border-0">
                         <td className="px-4 py-2">
-                          <Link href={`/parts/${l.item.id}`} className="font-medium text-ink hover:text-brand">
-                            {l.item.partNumber}
-                          </Link>
-                          <div className="max-w-xs truncate text-xs text-muted">{l.item.mpn ?? l.item.name}</div>
+                          <LineLabel line={l} editable={false} />
                         </td>
                         <td className="px-4 py-2 text-right tnum">{fmtNum(l.qtyOrdered)}</td>
                         <td className="px-4 py-2 text-right tnum">{fmtNum(l.qtyReceived)}</td>
@@ -247,7 +250,7 @@ export default async function PurchaseOrderDetail({
                             <span className="tnum">{fmtCost(l.unitCost, cur)}</span>
                           )}
                         </td>
-                        <td className="px-4 py-2 text-right tnum">{fmtNum(l.item.onHand)}</td>
+                        <td className="px-4 py-2 text-right tnum">{l.item ? fmtNum(l.item.onHand) : "—"}</td>
                         <td className="px-4 py-2 text-right">
                           {/* Blank by default: type only what actually turned up, so untouched
                               lines stay outstanding and the PO reads "Partially received". */}
@@ -259,7 +262,7 @@ export default async function PurchaseOrderDetail({
                             step="any"
                             placeholder={done ? "—" : fmtNum(remaining)}
                             disabled={done}
-                            aria-label={`Quantity received for ${l.item.partNumber}`}
+                            aria-label={`Quantity received for ${label}`}
                           />
                         </td>
                         <td className="no-print px-4 py-2 text-right">
@@ -291,7 +294,9 @@ export default async function PurchaseOrderDetail({
               )}
               <span className="text-xs text-muted">
                 Type what arrived and receive lines one at a time or together — anything left blank stays outstanding and
-                the PO shows as partially received. On-hand increases and the ledger records each receipt.
+                the PO shows as partially received. Receiving a part increases on-hand and writes a ledger row. A
+                non-inventory charge can be received so the order can complete, and it does not move stock or change a
+                part cost.
                 {canManage && po.supplier
                   ? ` Prices you change update the part's cost and are recorded under ${po.supplier.name}.`
                   : canManage
@@ -308,7 +313,7 @@ export default async function PurchaseOrderDetail({
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b text-left text-xs uppercase tracking-wide text-muted">
-                    <th className="px-4 py-2 font-medium">Part</th>
+                    <th className="px-4 py-2 font-medium">Item</th>
                     <th className="px-4 py-2 text-right font-medium">Qty</th>
                     <th className="px-4 py-2 text-right font-medium">Unit cost</th>
                     <th className="px-4 py-2 text-right font-medium">Line total</th>
@@ -317,13 +322,10 @@ export default async function PurchaseOrderDetail({
                   </tr>
                 </thead>
                 <tbody>
-                  {po.lines.map((l) => (
+                  {lines.map((l) => (
                     <tr key={l.id} className="border-b last:border-0 hover:bg-surface-2">
                       <td className="px-4 py-2">
-                        <Link href={`/parts/${l.item.id}`} className="font-medium text-ink hover:text-brand">
-                          {l.item.partNumber}
-                        </Link>
-                        <div className="max-w-xs truncate text-xs text-muted">{l.item.mpn ?? l.item.name}</div>
+                        <LineLabel line={l} editable={isDraft && canManage && !isStockLine(l)} />
                       </td>
                       <td className="px-4 py-2 text-right">
                         {isDraft && canManage ? (
@@ -399,8 +401,9 @@ export default async function PurchaseOrderDetail({
                 <button className={btnPrimary}>Save lines</button>
                 <span className="text-xs text-muted">
                   {po.supplier
-                    ? `Prices you enter update the part's cost and are recorded under ${po.supplier.name}.`
-                    : "Assign a supplier above before changing a price. Price history requires one."}
+                    ? `Prices on part lines update that part's cost and are recorded under ${po.supplier.name}.`
+                    : "Assign a supplier above before changing a part's price. Price history requires one."}{" "}
+                  A non-inventory charge is only a line on this order.
                 </span>
               </div>
             )}
@@ -444,11 +447,37 @@ export default async function PurchaseOrderDetail({
               <button className={btnGhost}>Add line</button>
             </form>
           </Card>
-          <Card title="Actions">
+          <Card title="Add a charge">
+            <form action={addNonStockPoLine} className="flex flex-wrap items-end gap-2 p-4">
+              <input type="hidden" name="poId" value={po.id} />
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-ink-2">Description</span>
+                <input
+                  className={`${input} w-64`}
+                  name="description"
+                  placeholder="Soft tooling, NRE, freight"
+                  required
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-ink-2">Qty</span>
+                <input className={`${input} w-24`} name="qty" type="number" min="1" step="any" defaultValue={1} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-ink-2">Unit cost ({cur})</span>
+                <input className={`${input} w-28`} name="unitCost" type="number" min="0" step="any" required />
+              </label>
+              <button className={btnGhost}>Add charge</button>
+            </form>
+            <p className="px-4 pb-4 text-xs text-muted">
+              Tooling, NRE, and freight. Not an inventory part — receiving it does not change on-hand stock.
+            </p>
+          </Card>
+          <Card title="Actions" className="lg:col-span-2">
             <div className="flex flex-wrap items-center gap-2 p-4">
               <form action={markPoOrdered}>
                 <input type="hidden" name="poId" value={po.id} />
-                <button className={btnPrimary} disabled={po.lines.length === 0}>
+                <button className={btnPrimary} disabled={lines.length === 0}>
                   {po.autoCreated ? "Approve & mark ordered" : "Mark as ordered"}
                 </button>
               </form>
@@ -499,7 +528,7 @@ export default async function PurchaseOrderDetail({
             />
           </div>
           <p className="px-4 pb-4 text-xs text-muted">
-            {po.lines.some((l) => l.qtyReceived > 0)
+            {lines.some((l) => l.qtyReceived > 0)
               ? "This order took a delivery before it was cancelled, so it is the record of where that stock came from and can't be deleted."
               : "Nothing was ever received against it, so it can be removed entirely. Its lines go with it."}
           </p>
@@ -510,5 +539,46 @@ export default async function PurchaseOrderDetail({
         <Badge className="text-serious">Some lines still outstanding — receive the rest when it arrives.</Badge>
       )}
     </div>
+  );
+}
+
+function LineLabel({
+  line,
+  editable,
+}: {
+  line: {
+    id: string;
+    description: string | null;
+    lineType: string;
+    itemId: string | null;
+    item: { id: string; partNumber: string; name: string; mpn: string | null } | null;
+  };
+  editable: boolean;
+}) {
+  if (!isStockLine(line) || !line.item) {
+    return (
+      <div>
+        {editable ? (
+          <input
+            className={`${input} w-full min-w-48 max-w-xs`}
+            name={`desc_${line.id}`}
+            defaultValue={line.description ?? ""}
+            aria-label="Charge description"
+            required
+          />
+        ) : (
+          <div className="font-medium text-ink">{line.description?.trim() || "Non-inventory charge"}</div>
+        )}
+        <div className="text-xs text-muted">Non-inventory charge · not stocked</div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Link href={`/parts/${line.item.id}`} className="font-medium text-ink hover:text-brand">
+        {line.item.partNumber}
+      </Link>
+      <div className="max-w-xs truncate text-xs text-muted">{line.item.mpn ?? line.item.name}</div>
+    </>
   );
 }

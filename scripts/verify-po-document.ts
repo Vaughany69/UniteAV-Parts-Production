@@ -47,10 +47,26 @@ function line(partNumber: string, name: string, qty: number, unitCost: number, m
   return { item: { partNumber, name, mpn }, qtyOrdered: qty, unitCost };
 }
 
-function po(supplier: TestSupplier | null, lines: ReturnType<typeof line>[], extra: Partial<{ expectedAt: Date | null; orderedAt: Date | null; notes: string | null }> = {}) {
+interface SourceCharge {
+  lineType: "NON_STOCK";
+  description: string;
+  item: null;
+  qtyOrdered: number;
+  unitCost: number;
+}
+
+function charge(description: string, qty: number, unitCost: number): SourceCharge {
+  return { lineType: "NON_STOCK", description, item: null, qtyOrdered: qty, unitCost };
+}
+
+function po(
+  supplier: TestSupplier | null,
+  lines: (ReturnType<typeof line> | SourceCharge)[],
+  extra: Partial<{ expectedAt: Date | null; orderedAt: Date | null; notes: string | null; currency: string }> = {},
+) {
   return {
     poNumber: "PO-0007",
-    currency: "AUD",
+    currency: extra.currency ?? "AUD",
     createdAt: new Date("2026-10-20T00:00:00Z"),
     orderedAt: extra.orderedAt ?? null,
     expectedAt: extra.expectedAt ?? null,
@@ -123,6 +139,33 @@ check(
   ["business name", "ABN", "address"],
 );
 check("a complete letterhead reports nothing", dom.missingCompanyDetails, []);
+
+console.log("\nA non-inventory charge is money on the order, not a part");
+// 150×30 + 100×20 + 170×5 = 7,350 of parts, plus US$1,350 of tooling.
+const tooling = buildPoDocument(
+  po(
+    overseas,
+    [
+      line("NS-A", "Part A", 150, 30),
+      line("NS-B", "Part B", 100, 20),
+      line("NS-C", "Part C", 170, 5),
+      charge("Soft tooling (Metalux UNI-26004)", 1, 1350),
+    ],
+    { currency: "USD" },
+  ),
+  settings,
+);
+check("stock lines plus tooling", tooling.subtotal, 8700);
+check("a USD supplier quote carries no GST", tooling.gst, null);
+check("order total is the stock subtotal plus the charge", tooling.total, 8700);
+check("the charge prints with no item number", tooling.lines[3]?.partNumber, "—");
+check("the charge description is the free-text label", tooling.lines[3]?.description, "Soft tooling (Metalux UNI-26004)");
+check("the charge amount is 1 × 1350", tooling.lines[3]?.amount, 1350);
+check("stock line amounts", tooling.lines.slice(0, 3).map((l) => l.amount), [4500, 2000, 850]);
+const toolingSheet = renderToStaticMarkup(PoDocumentSheet({ doc: tooling }));
+check("the supplier copy names the tooling", toolingSheet.includes("Soft tooling (Metalux UNI-26004)"), true);
+check("the supplier copy prints the order total", toolingSheet.includes("8,700.00"), true);
+check("the supplier copy prints the tooling amount", toolingSheet.includes("1,350.00"), true);
 
 console.log("\nThe supplier copy does not name who raised the order");
 const withNotes = buildPoDocument(

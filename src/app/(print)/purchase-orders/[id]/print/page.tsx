@@ -5,6 +5,7 @@ import { currentUser } from "@/lib/rbac";
 import { roleAtLeast } from "@/lib/constants";
 import { getSettings } from "@/lib/metrics";
 import { buildPoDocument } from "@/lib/po-document";
+import { comparePoLines } from "@/lib/po-line";
 import { PoDocumentSheet, PO_DOCUMENT_CSS } from "@/components/PoDocument";
 import { PrintButton } from "@/components/PrintButton";
 
@@ -29,7 +30,6 @@ export default async function PurchaseOrderDocument({ params }: { params: Promis
         supplier: true,
         lines: {
           include: { item: { select: { partNumber: true, name: true, mpn: true } } },
-          orderBy: { item: { partNumber: "asc" } },
         },
       },
     }),
@@ -37,7 +37,7 @@ export default async function PurchaseOrderDocument({ params }: { params: Promis
   ]);
   if (!po) notFound();
 
-  const doc = buildPoDocument(po, settings);
+  const doc = buildPoDocument({ ...po, lines: [...po.lines].sort(comparePoLines) }, settings);
 
   return (
     <>

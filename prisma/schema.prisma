@@ -158,16 +158,28 @@ model PurchaseOrder {
   @@index([supplierId])
 }
 
+/// One line on a purchase order.
+///
+/// STOCK lines buy an inventory Item and, when received, move on-hand stock.
+/// NON_STOCK lines are charges that never land on the shelf — tooling, NRE,
+/// freight — so `itemId` is null and `description` is the label on the order.
+/// Existing rows are STOCK: `lineType` defaults to that, and `itemId` stayed
+/// required until this column was added.
 model PurchaseOrderLine {
-  id              String @id @default(cuid())
+  id              String  @id @default(cuid())
   purchaseOrderId String
-  itemId          String
+  /// Null only on a NON_STOCK line. A STOCK line always names a part.
+  itemId          String?
+  /// Free-text label. Required for NON_STOCK. Unused on a STOCK line.
+  description     String?
+  /// STOCK | NON_STOCK. See src/lib/constants.ts.
+  lineType        String  @default("STOCK")
   qtyOrdered      Float
-  qtyReceived     Float  @default(0)
-  unitCost        Float  @default(0)
+  qtyReceived     Float   @default(0)
+  unitCost        Float   @default(0)
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  item          Item          @relation(fields: [itemId], references: [id])
+  item          Item?         @relation(fields: [itemId], references: [id])
 
   @@index([purchaseOrderId])
   @@index([itemId])

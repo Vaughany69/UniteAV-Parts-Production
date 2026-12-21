@@ -8,6 +8,13 @@ export type ItemType = (typeof ITEM_TYPES)[number];
 export const TXN_TYPES = ["RECEIPT", "BUILD_CONSUMPTION", "BUILD_OUTPUT", "ADJUSTMENT", "COUNT"] as const;
 export type TxnType = (typeof TXN_TYPES)[number];
 
+/// Purchase-order line kinds. STOCK is the historical default: every line that
+/// existed before non-inventory charges were added names a part.
+export const PO_LINE_TYPES = ["STOCK", "NON_STOCK"] as const;
+export type PoLineType = (typeof PO_LINE_TYPES)[number];
+export const PO_LINE_STOCK: PoLineType = "STOCK";
+export const PO_LINE_NON_STOCK: PoLineType = "NON_STOCK";
+
 export const ROLES = ["ADMIN", "MANAGER", "OPERATOR", "VIEWER"] as const;
 export type Role = (typeof ROLES)[number];
 
