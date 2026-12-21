@@ -61,26 +61,26 @@ export function ForecastProjection({
         <p className="px-4 py-8 text-center text-sm text-muted">No parts match.</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm" aria-label="Forecast demand and projected balance. Bold is the first month below zero.">
+          <table className="w-full table-fixed text-sm" aria-label="Forecast demand and projected balance. Bold is the first month below zero.">
+            <colgroup>
+              <col className="w-40" />
+            </colgroup>
             <thead>
               <tr className="border-b text-left text-xs uppercase tracking-wide text-muted">
-                <th className="px-4 py-2 font-medium" rowSpan={2}>
+                <th className="w-40 px-3 py-2 font-medium" rowSpan={2}>
                   Part
                 </th>
-                <th className="px-4 py-2 text-right font-medium" rowSpan={2}>
+                <th className="px-3 py-2 text-right font-medium" rowSpan={2}>
                   On hand
                 </th>
                 <th
-                  className="px-4 py-2 text-right font-medium"
+                  className="px-3 py-2 text-right font-medium"
                   rowSpan={2}
                   title="Still to arrive on sent purchase orders (ordered or partial). Not dated."
                 >
                   Incoming
                 </th>
-                <th className="px-4 py-2 font-medium" rowSpan={2} title="Run number or forecast number that demands this part.">
-                  From
-                </th>
-                <th className="px-4 py-2 font-medium" rowSpan={2}>
+                <th className="px-3 py-2 font-medium" rowSpan={2}>
                   First short
                 </th>
                 {months.map((month) => (
@@ -98,22 +98,21 @@ export function ForecastProjection({
             <tbody>
               {shown.map((row) => (
                 <tr key={row.itemId} className="border-b last:border-0 hover:bg-surface-2">
-                  <td className="px-4 py-2">
-                    <Link href={`/parts/${row.itemId}`} className="font-medium text-ink hover:text-brand">
+                  <td className="w-40 overflow-hidden px-3 py-2">
+                    <Link href={`/parts/${row.itemId}`} className="block break-words font-medium text-ink hover:text-brand">
                       {row.partNumber}
                     </Link>
-                    <div className="max-w-xs truncate text-xs text-muted">{row.name}</div>
+                    <div className="truncate text-xs text-muted" title={row.name}>
+                      {row.name}
+                    </div>
                   </td>
-                  <td className={`px-4 py-2 text-right tnum ${row.onHand < 0 ? "text-critical" : ""}`}>
+                  <td className={`px-3 py-2 text-right tnum ${row.onHand < 0 ? "text-critical" : ""}`}>
                     {fmtQty(row.onHand)}
                   </td>
-                  <td className="px-4 py-2 text-right tnum">
+                  <td className="px-3 py-2 text-right tnum">
                     {row.incoming > 0 ? <span className="font-medium text-brand">{fmtQty(row.incoming)}</span> : "—"}
                   </td>
-                  <td className="px-4 py-2 text-xs text-ink-2">
-                    {row.sources.length === 0 ? "—" : row.sources.join(", ")}
-                  </td>
-                  <td className="px-4 py-2 text-xs">
+                  <td className="px-3 py-2 text-xs">
                     {row.firstShortMonth === null ? (
                       <span className="font-medium text-good">Covered</span>
                     ) : (
