@@ -58,7 +58,11 @@ export interface PoDocument {
 }
 
 interface SourceLine {
-  item: { partNumber: string; name: string; mpn: string | null };
+  /** Missing on fixtures and on rows written before charges existed. Those are stock lines. */
+  lineType?: string | null;
+  /** Free-text label of a NON_STOCK line. Ignored when the line names a part. */
+  description?: string | null;
+  item: { partNumber: string; name: string; mpn: string | null } | null;
   qtyOrdered: number;
   unitCost: number;
 }
@@ -91,17 +95,36 @@ function money(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+function presentedLine(line: SourceLine): { partNumber: string; description: string; mpn: string | null } {
+  // A charge has no item number. A stock line whose part failed to load is printed
+  // the same way rather than throwing — the supplier copy must still render.
+  if (line.lineType === "NON_STOCK" || line.item == null) {
+    return {
+      partNumber: "—",
+      description: line.description?.trim() || "Non-inventory charge",
+      mpn: null,
+    };
+  }
+  return {
+    partNumber: line.item.partNumber,
+    description: line.item.name,
+    mpn: line.item.mpn && line.item.mpn !== line.item.name ? line.item.mpn : null,
+  };
+}
+
 export function buildPoDocument(po: SourcePo, settings: SourceSettings): PoDocument {
-  const lines: DocumentLine[] = po.lines.map((l, i) => ({
-    n: i + 1,
-    partNumber: l.item.partNumber,
-    description: l.item.name,
-    // Only when it differs from the description, so the line doesn't repeat itself.
-    mpn: l.item.mpn && l.item.mpn !== l.item.name ? l.item.mpn : null,
-    qty: l.qtyOrdered,
-    unitCost: l.unitCost,
-    amount: money(l.qtyOrdered * l.unitCost),
-  }));
+  const lines: DocumentLine[] = po.lines.map((l, i) => {
+    const presented = presentedLine(l);
+    return {
+      n: i + 1,
+      partNumber: presented.partNumber,
+      description: presented.description,
+      mpn: presented.mpn,
+      qty: l.qtyOrdered,
+      unitCost: l.unitCost,
+      amount: money(l.qtyOrdered * l.unitCost),
+    };
+  });
 
   // Summed from the rounded line amounts, so the column adds up to the subtotal printed
   // beneath it. Summing the unrounded products instead leaves a total that is right to the

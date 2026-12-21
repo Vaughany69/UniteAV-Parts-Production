@@ -17,6 +17,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { SUPPLIER_GONE } from "@/lib/price-supplier";
 import { writeItemCost } from "@/lib/pricing";
+import { isStockLine } from "@/lib/po-line";
 import {
   planCostUpdates,
   unreliableCostNote,
@@ -27,6 +28,7 @@ import {
 const lineSelect = {
   id: true,
   itemId: true,
+  lineType: true,
   unitCost: true,
   purchaseOrder: {
     select: {
@@ -44,7 +46,8 @@ const lineSelect = {
 
 type LineRow = {
   id: string;
-  itemId: string;
+  itemId: string | null;
+  lineType: string;
   unitCost: number;
   purchaseOrder: {
     id: string;
@@ -58,7 +61,7 @@ type LineRow = {
   };
 };
 
-function toCostLine(row: LineRow): CostLine {
+function toCostLine(row: LineRow & { itemId: string }): CostLine {
   const po = row.purchaseOrder;
   return {
     itemId: row.itemId,
@@ -115,13 +118,16 @@ export async function previewItemCostSync(
 
   const home = await homeCurrency();
   const [rows, items] = await Promise.all([
-    prisma.purchaseOrderLine.findMany({ where: { itemId: { in: ids } }, select: lineSelect }),
+    prisma.purchaseOrderLine.findMany({
+      where: { itemId: { in: ids }, lineType: "STOCK" },
+      select: lineSelect,
+    }),
     prisma.item.findMany({ where: { id: { in: ids } }, select: { id: true, unitCost: true } }),
   ]);
   const current = new Map(items.map((item) => [item.id, item.unitCost]));
   const planned = planCostUpdates(
     ids.filter((id) => current.has(id)),
-    adjust(rows.map((row) => toCostLine(row as LineRow))),
+    adjust(rows.flatMap((row) => (isStockLine(row) ? [toCostLine(row)] : []))),
     current,
     home,
   );

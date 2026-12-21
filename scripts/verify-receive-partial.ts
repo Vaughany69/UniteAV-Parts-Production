@@ -44,7 +44,10 @@ async function state(poId: string) {
   });
   return {
     status: po.status,
-    lines: po.lines.map((l) => ({ pn: l.item.partNumber, ordered: l.qtyOrdered, received: l.qtyReceived, onHand: l.item.onHand })),
+    lines: po.lines.map((l) => {
+      if (!l.item) throw new Error("expected a stock line");
+      return { pn: l.item.partNumber, ordered: l.qtyOrdered, received: l.qtyReceived, onHand: l.item.onHand };
+    }),
   };
 }
 
@@ -62,7 +65,9 @@ async function main() {
     },
     include: { lines: { include: { item: true } }, },
   });
-  const byPn = new Map(po.lines.map((l) => [l.item.partNumber, l]));
+  const byPn = new Map(
+    po.lines.flatMap((l) => (l.item ? [[l.item.partNumber, l] as const] : [])),
+  );
   const lineA = byPn.get("ZZTEST-RECV-A")!;
   const lineB = byPn.get("ZZTEST-RECV-B")!;
   const lineC = byPn.get("ZZTEST-RECV-C")!;
@@ -77,6 +82,7 @@ async function main() {
 
   // --- 2. receive ONE line partially -> PARTIAL --------------------------------------
   console.log("\n2. receive 4 of 10 on line A only");
+  if (!lineA.itemId) throw new Error("expected a stock line");
   await bookReceipts(po, [{ lineId: lineA.id, itemId: lineA.itemId, qty: 4 }]);
   let s = await state(po.id);
   check("status", s.status, "PARTIAL");
@@ -93,7 +99,14 @@ async function main() {
   // --- 4. receive all outstanding -> RECEIVED ---------------------------------------
   console.log("\n4. receive all outstanding (B 20, C 30)");
   const fresh = await prisma.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } });
-  await bookReceipts(po, fresh.map((l) => ({ lineId: l.id, itemId: l.itemId, qty: Math.max(0, l.qtyOrdered - l.qtyReceived) })).filter((r) => r.qty > 0));
+  await bookReceipts(
+    po,
+    fresh.flatMap((l) => {
+      if (!l.itemId) return [];
+      const qty = Math.max(0, l.qtyOrdered - l.qtyReceived);
+      return qty > 0 ? [{ lineId: l.id, itemId: l.itemId, qty }] : [];
+    }),
+  );
   s = await state(po.id);
   check("status", s.status, "RECEIVED");
   check("all lines complete", s.lines.map((l) => `${l.pn.slice(-1)}:${l.received}/${l.ordered}`), ["A:10/10", "B:20/20", "C:30/30"]);
