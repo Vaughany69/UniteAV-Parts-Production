@@ -13,7 +13,7 @@ export default async function OverviewPage() {
     getDashboardData(),
     getSettings(),
     prisma.productionLog.findMany({
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       take: 6,
       include: { product: { select: { name: true, partNumber: true } } },
     }),
