@@ -4,6 +4,7 @@ import { currentUser } from "@/lib/rbac";
 import { roleAtLeast } from "@/lib/constants";
 import { logProduction } from "@/lib/actions";
 import { createRun } from "@/lib/production/run-actions";
+import { loadProductionRunsForList } from "@/lib/production/run-list";
 import { ActionForm } from "@/components/ActionForm";
 import { ReverseButton } from "@/components/ReverseButton";
 import { NewRunForm } from "@/components/NewRunForm";
@@ -52,17 +53,7 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
       orderBy: { name: "asc" },
       select: { id: true, name: true, onHand: true },
     }),
-    tab === "log"
-      ? Promise.resolve([])
-      : prisma.productionRun.findMany({
-          where: { kind: runKind },
-          orderBy: [{ createdAt: "desc" }],
-          take: 40,
-          include: {
-            lines: { include: { product: { select: { name: true } } } },
-            user: { select: { name: true, email: true } },
-          },
-        }),
+    tab === "log" ? Promise.resolve([]) : loadProductionRunsForList(runKind),
     tab === "log"
       ? prisma.productionLog.findMany({
           orderBy: [{ date: "desc" }, { createdAt: "desc" }],
