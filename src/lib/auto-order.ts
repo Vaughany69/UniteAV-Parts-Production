@@ -4,6 +4,7 @@ import { sendEmail, getAlertRecipients } from "@/lib/email";
 import { fmtMoney, fmtNum } from "@/lib/format";
 import { rateToHome } from "@/lib/fx";
 import { syncItemCostsFromLatestPo } from "@/lib/po-item-cost-sync";
+import { linkOrderedPoById } from "@/lib/item-supplier";
 
 const APP_URL = process.env.APP_URL || "https://unite-av-parts-production.vercel.app";
 
@@ -121,6 +122,8 @@ export async function runAutoOrder(): Promise<AutoOrderResult> {
       null,
     );
     if (!sync.ok) throw new Error(sync.error);
+    // Auto-order can create the PO already ORDERED. Drafts wait until they are sent.
+    if (underLimit) await linkOrderedPoById(po.id);
 
     if (underLimit) {
       autoOrdered++;

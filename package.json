@@ -11,7 +11,9 @@
     "seed": "tsx scripts/seed.ts",
     "seed:admin": "tsx scripts/seed-admin.ts",
     "verify:forecast": "tsx scripts/verify-forecast.ts",
-    "verify:po-item-cost": "tsx scripts/verify-po-item-cost.ts"
+    "verify:po-item-cost": "tsx scripts/verify-po-item-cost.ts",
+    "verify:item-supplier": "tsx scripts/verify-item-supplier.ts",
+    "verify:item-supplier-db": "tsx scripts/verify-item-supplier-db.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.2",

@@ -13,13 +13,15 @@ import { BackLink } from "@/components/ListMemory";
 import { DeleteItemButton } from "@/components/DeleteItemButton";
 import { RenamePartForm } from "@/components/RenamePartForm";
 import { PartPlanningFields } from "@/components/PartPlanningFields";
+import { PartSuppliers } from "@/components/PartSuppliers";
 import { fmtNum, fmtCost, fmtDate } from "@/lib/format";
 import { supplierLabel } from "@/lib/price-supplier";
+import { loadItemSuppliers } from "@/lib/item-supplier";
 
 export default async function PartDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
 
-  const [p, settings, user, suppliers, onOrderFrom, item, priceHistory] = await Promise.all([
+  const [p, settings, user, suppliers, onOrderFrom, item, priceHistory, itemSuppliers] = await Promise.all([
     getPartRow(id),
     getSettings(),
     currentUser(),
@@ -45,6 +47,7 @@ export default async function PartDetailPage({ params }: { params: Promise<{ id:
         supplier: { select: { name: true } },
       },
     }),
+    loadItemSuppliers(id),
   ]);
   if (!item) notFound();
   const alternates = item.alternates.map((alt) => ({
@@ -59,6 +62,21 @@ export default async function PartDetailPage({ params }: { params: Promise<{ id:
   const canReceive = roleAtLeast(user?.role, "OPERATOR");
   const canDelete = roleAtLeast(user?.role, "ADMIN");
   const canRename = roleAtLeast(user?.role, "ADMIN");
+  // Until the backfill has run, still show the primary supplier already on the part.
+  const supplierRows =
+    item.supplierId && !itemSuppliers.rows.some((row) => row.supplierId === item.supplierId)
+      ? [
+          {
+            id: `primary-${item.supplierId}`,
+            supplierId: item.supplierId,
+            supplierName: p?.supplierName ?? suppliers.find((s) => s.id === item.supplierId)?.name ?? "Primary supplier",
+            isPrimary: true,
+            lastUnitCost: null,
+            lastOrderedAt: null,
+          },
+          ...itemSuppliers.rows,
+        ]
+      : itemSuppliers.rows;
 
   return (
     <div className="space-y-6">
@@ -235,6 +253,17 @@ export default async function PartDetailPage({ params }: { params: Promise<{ id:
           )}
         </Card>
       </div>
+
+      <Card title="Suppliers">
+        <PartSuppliers
+          itemId={item.id}
+          rows={supplierRows}
+          suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
+          currency={settings.currency}
+          canEdit={canEdit}
+          schemaMissing={itemSuppliers.schemaMissing}
+        />
+      </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title={`Used in ${item.bomChildren.length} product(s)`}>

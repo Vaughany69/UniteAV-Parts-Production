@@ -11,6 +11,7 @@ import { conversionIsReliable, type CostLine } from "@/lib/po-item-cost";
 import { previewItemCostSync, syncItemCostsFromLatestPo, withItemCostUpdates } from "@/lib/po-item-cost-sync";
 import { cleanChargeDescription, isStockLine, nonStockCreateData, stockItemIds } from "@/lib/po-line";
 import { bookReceipts } from "@/lib/po-receive";
+import { linkOrderedPoById } from "@/lib/item-supplier";
 import { findItemByMpn } from "@/lib/mpn";
 import type { ActionResult } from "@/lib/actions";
 import {
@@ -544,6 +545,8 @@ export async function markPoOrdered(formData: FormData): Promise<void> {
   if (!preview.ok) refuse(po.id, preview.error);
   await withItemCostUpdates(preview.updates, user.id, async (tx) => {
     await tx.purchaseOrder.update({ where: { id }, data: { status: "ORDERED", orderedAt } });
+    // Link after the status write so a draft that was never sent stays unlinked.
+    await linkOrderedPoById(id, tx);
   });
   revalidatePo(id);
   if (preview.note) notify(po.id, preview.note);
