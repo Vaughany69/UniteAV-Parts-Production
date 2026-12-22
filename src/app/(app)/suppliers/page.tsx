@@ -7,22 +7,27 @@ import { ActionForm } from "@/components/ActionForm";
 import { Card, EmptyState, input } from "@/components/ui";
 import { PrintButton } from "@/components/PrintButton";
 import { fmtNum } from "@/lib/format";
+import { countPartsBySupplier } from "@/lib/item-supplier";
 
 export default async function SuppliersPage() {
   const user = await currentUser();
   if (!roleAtLeast(user?.role, "MANAGER")) redirect("/");
 
-  const suppliers = await prisma.supplier.findMany({
-    orderBy: { name: "asc" },
-    include: { _count: { select: { items: true } } },
-  });
+  const [suppliers, linkedCounts] = await Promise.all([
+    prisma.supplier.findMany({
+      orderBy: { name: "asc" },
+      include: { _count: { select: { items: true } } },
+    }),
+    countPartsBySupplier(),
+  ]);
+  const partCount = (s: (typeof suppliers)[number]) => linkedCounts?.get(s.id) ?? s._count.items;
 
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-ink">Suppliers</h1>
-          <p className="text-sm text-muted">Vendors and default lead times. Assign parts to a supplier from each part&apos;s page.</p>
+          <p className="text-sm text-muted">Vendors and default lead times. A part can be linked to more than one supplier from its page; Planning still holds the primary used for reordering.</p>
         </div>
         <PrintButton label="Print suppliers" />
       </header>
@@ -106,7 +111,7 @@ export default async function SuppliersPage() {
                         <td className="px-4 py-2 text-xs text-ink-2">{s.currency}</td>
                         <td className="px-4 py-2 text-xs text-ink-2">{s.chargesGst ? "yes" : "no — overseas"}</td>
                         <td className="px-4 py-2 text-right tnum">{s.defaultLeadTimeDays}d</td>
-                        <td className="px-4 py-2 text-right tnum">{fmtNum(s._count.items)}</td>
+                        <td className="px-4 py-2 text-right tnum">{fmtNum(partCount(s))}</td>
                       </tr>
                     ))}
                   </tbody>

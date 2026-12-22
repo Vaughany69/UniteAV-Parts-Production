@@ -30,6 +30,8 @@ model Item {
   rev          String?
 
   uom         String  @default("each")
+  /// Primary supplier. Kept for reorder grouping and backwards compatibility.
+  /// Additional suppliers live on ItemSupplier; this id is also stored there as isPrimary.
   supplierId  String?
   unitCost    Float?
   leadTimeDays Int?
@@ -58,6 +60,7 @@ model Item {
   poLines         PurchaseOrderLine[]
   priceHistory    PriceHistory[]
   alternates      ItemAlternate[]
+  suppliers       ItemSupplier[]
 
   @@index([type])
   @@index([category])
@@ -104,6 +107,34 @@ model Supplier {
   purchaseOrders PurchaseOrder[]
   priceHistory   PriceHistory[]
   alternates     ItemAlternate[]
+  itemLinks      ItemSupplier[]
+}
+
+/// Every supplier a part can be, or has been, ordered from.
+///
+/// Item.supplierId stays the primary supplier used for reorder grouping.
+/// A row here is one (part, supplier) pair. Placing a purchase order upserts
+/// the order's supplier onto each stock line, and fills Item.supplierId only
+/// when that part currently has no primary supplier.
+model ItemSupplier {
+  id            String    @id @default(cuid())
+  itemId        String
+  supplierId    String
+  /// True when this row is the part's primary supplier (Item.supplierId).
+  isPrimary     Boolean   @default(false)
+  /// Last unit cost paid to this supplier, in the home currency.
+  lastUnitCost  Float?
+  lastOrderedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  item     Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, supplierId])
+  @@index([supplierId])
+  @@index([itemId])
 }
 
 /// A substitute manufacturer part number for an item.

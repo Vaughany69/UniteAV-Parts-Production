@@ -51,7 +51,7 @@ export function PartPlanningFields({
           />
         </Field>
       </div>
-      <Field label="Supplier">
+      <Field label="Primary supplier">
         <select className={input} name="supplierId" defaultValue={supplierId ?? ""} required={recordsPrice}>
           <option value="">{recordsPrice ? "— Choose a supplier —" : "— Unassigned —"}</option>
           {suppliers.map((s) => (

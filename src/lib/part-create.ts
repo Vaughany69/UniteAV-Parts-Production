@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { categoryFromPartNumber } from "@/lib/constants";
 import { setItemCost } from "@/lib/pricing";
 import { normalizeSupplierId, PRICE_SUPPLIER_REQUIRED, SUPPLIER_GONE } from "@/lib/price-supplier";
+import { syncPrimaryItemSupplier } from "@/lib/item-supplier";
 
 /**
  * Creating a part, shared by the Parts page form and the add-to-BOM form so a part made
@@ -105,6 +106,7 @@ export async function createPartRecord(input: NewPartInput, userId?: string | nu
       minPackQty: Math.max(1, input.minPackQty ?? 1),
     },
   });
+  if (supplierId) await syncPrimaryItemSupplier(item.id, supplierId);
   // Through setItemCost so a hand-made part starts with a price-history entry like any other.
   if (priced && supplierId) await setItemCost(item.id, input.unitCost!, "Created by hand", userId, supplierId);
 

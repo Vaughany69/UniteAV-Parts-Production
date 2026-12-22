@@ -24,6 +24,7 @@ import { runReorderDigest } from "@/lib/email";
 import { runAutoOrder } from "@/lib/auto-order";
 import { loadBomTree } from "@/lib/bom/rollup";
 import { planRun } from "@/lib/production/netting";
+import { syncPrimaryItemSupplier, syncPrimaryItemSuppliers } from "@/lib/item-supplier";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -239,11 +240,14 @@ export async function updatePart(_prev: ActionResult | null, formData: FormData)
         supplierId,
       },
     });
+    // Changing the primary keeps every other linked supplier on the part.
+    await syncPrimaryItemSupplier(itemId, supplierId);
     if (recordsPrice && historySupplierId) {
       await logPriceChange(itemId, newCost!, prev.unitCost, "Manual edit", user.id, historySupplierId);
     }
 
     revalidatePath("/parts");
+    revalidatePath(`/parts/${itemId}`);
     revalidatePath("/to-order");
     revalidatePath("/");
     return { ok: true, message: "Part updated." };
@@ -306,6 +310,9 @@ export async function bulkUpdateParts(_prev: ActionResult | null, formData: Form
     }
 
     const res = await prisma.item.updateMany({ where: { id: { in: ids } }, data });
+    if ("supplierId" in data) {
+      await syncPrimaryItemSuppliers(ids, (data.supplierId as string | null) ?? null);
+    }
 
     if (historyRows.length > 0 && typeof data.unitCost === "number") {
       const cost = data.unitCost;
